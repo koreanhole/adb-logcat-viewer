@@ -56,3 +56,53 @@ jobs:
             "release/${{ steps.pkg.outputs.archive }}" \
             --title "ADB Logcat Viewer (${{ steps.pkg.outputs.tag }})" \
             --notes "Automated Chrome Extension build from commit ${GITHUB_SHA}."
+
+      - name: Publish to Chrome Web Store
+        env:
+          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          missing=""
+          [ -z "$CHROME_EXTENSION_ID" ] && missing="$missing CHROME_EXTENSION_ID"
+          [ -z "$CHROME_CLIENT_ID" ] && missing="$missing CHROME_CLIENT_ID"
+          [ -z "$CHROME_CLIENT_SECRET" ] && missing="$missing CHROME_CLIENT_SECRET"
+          [ -z "$CHROME_REFRESH_TOKEN" ] && missing="$missing CHROME_REFRESH_TOKEN"
+
+          if [ -n "$missing" ]; then
+            echo "::notice::Skipping Chrome Web Store publish. Missing secrets:$missing. See docs/chrome-webstore-setup.md."
+            exit 0
+          fi
+
+          ACCESS_TOKEN=$(curl -sS -X POST https://oauth2.googleapis.com/token \
+            -d "client_id=${CHROME_CLIENT_ID}" \
+            -d "client_secret=${CHROME_CLIENT_SECRET}" \
+            -d "refresh_token=${CHROME_REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token" | jq -r '.access_token')
+
+          if [ -z "$ACCESS_TOKEN" ] || [ "$ACCESS_TOKEN" = "null" ]; then
+            echo "::error::Failed to obtain Chrome Web Store OAuth2 access token"
+            exit 1
+          fi
+
+          UPLOAD_RESP=$(curl -sS -X PUT \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -T "release/${{ steps.pkg.outputs.archive }}" \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}")
+
+          echo "CWS upload response: $UPLOAD_RESP"
+          UPLOAD_STATE=$(echo "$UPLOAD_RESP" | jq -r '.uploadState')
+          if [ "$UPLOAD_STATE" != "SUCCESS" ]; then
+            echo "::error::Chrome Web Store upload failed: $UPLOAD_RESP"
+            exit 1
+          fi
+
+          PUBLISH_RESP=$(curl -sS -X POST \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -H "Content-Length: 0" \
+            "https://www.googleapis.com/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}/publish")
+
+          echo "CWS publish response: $PUBLISH_RESP"

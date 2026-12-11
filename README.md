@@ -31,3 +31,6 @@ Then click the **ADB Logcat Viewer** extension icon in Chrome, select your devic
 
 ## Spec-Driven Development (SDD)
 All new features and bug fixes follow GitHub Spec Kit SDD (`/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> `/speckit-implement` -> `/speckit-converge`). See `.specify/memory/constitution.md` and `AGENTS.md`.
+
+## Chrome Web Store Publishing
+See [docs/chrome-webstore-setup.md](docs/chrome-webstore-setup.md) for one-time Chrome Web Store Developer Dashboard setup and automated CI publishing via GitHub Actions.
