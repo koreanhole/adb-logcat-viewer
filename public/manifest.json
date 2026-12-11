@@ -3,7 +3,7 @@
   "name": "ADB Logcat Viewer",
   "version": "0.1.0",
   "description": "Real-time WebUSB ADB logcat and saved log file viewer with level, tag, and message AND/OR filtering.",
-  "permissions": ["tabs"],
+  "permissions": ["tabs", "nativeMessaging"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

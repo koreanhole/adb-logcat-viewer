@@ -17,7 +17,7 @@
             role="tab"
             aria-selected="true"
           >
-            Live USB
+            Live ADB
           </button>
           <button
             id="mode-file-btn"
@@ -31,14 +31,17 @@
         </div>
 
         <div id="usb-controls" class="toolbar-group">
-          <button id="usb-connect-btn" class="btn btn-primary" type="button">
+          <label class="sr-only" for="usb-device-select">Android Device</label>
+          <select id="usb-device-select" class="control-select" aria-label="Android Device">
+            <option value="">No device detected</option>
+          </select>
+          <button id="refresh-devices-btn" class="btn" type="button" title="Refresh ADB & USB devices">
+            Refresh
+          </button>
+          <button id="usb-connect-btn" class="btn" type="button" title="Pair a physical USB device via WebUSB">
             Connect USB
           </button>
-          <label class="sr-only" for="usb-device-select">USB Android Device</label>
-          <select id="usb-device-select" class="control-select" aria-label="USB Android Device">
-            <option value="">No USB device paired</option>
-          </select>
-          <button id="usb-stream-toggle-btn" class="btn" type="button" disabled>
+          <button id="usb-stream-toggle-btn" class="btn btn-primary" type="button" disabled>
             Start Logcat
           </button>
           <button id="usb-mirror-toggle-btn" class="btn" type="button" disabled>

@@ -17,10 +17,10 @@ Manifest V3 Chrome Extension for viewing real-time `adb logcat` streams directly
 1. Download and extract the latest `adb-logcat-viewer-chrome-extension-*.zip` from [GitHub Releases](https://github.com/koreanhole/adb-logcat-viewer/releases) (or build locally with `npm install && npm run build`).
 2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** -> select the extracted folder (or `dist/`).
 
-### 2. Stream Real-Time Logcat
-1. Click the **ADB Logcat Viewer** extension icon in Chrome.
-2. Click **Connect USB**, select your Android device, and accept the USB debugging prompt on your phone.
-   *(If a local `adb` daemon on your computer is already holding the USB interface, run `adb kill-server` once and click **Connect USB** again.)*
+### 2. Stream Real-Time Logcat & Mirror Screen
+- **Physical USB Device (Zero Setup)**: Click **Connect USB**, select your Android device, and accept the USB debugging prompt on your phone.
+- **Android Emulator & Host ADB (One-Time Chrome Native Host)**: Run `./native-host/install.sh <EXTENSION_ID>` once (or `./native-host/install.sh` for the default unpacked `dist/` ID). Chrome will automatically manage the ADB connection whenever you open the extension — no manual server needed.
+- Click **Start Logcat** and **Start Mirror** simultaneously to inspect logs and control the screen in real time.
 
 ## Spec-Driven Development (SDD)
 All new features and bug fixes follow GitHub Spec Kit SDD (`/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> `/speckit-implement` -> `/speckit-converge`). See `.specify/memory/constitution.md` and `AGENTS.md`.

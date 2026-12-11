@@ -79,6 +79,10 @@ export class ScrcpyMirrorSession {
   public videoWidth = 0;
   public videoHeight = 0;
 
+  get framesRendered(): number {
+    return this.decoder?.framesRendered ?? 0;
+  }
+
   async start(adb: Adb, handlers: ScrcpyMirrorHandlers): Promise<HTMLCanvasElement> {
     if (!WebCodecsVideoDecoder.isSupported) {
       throw new Error('WebCodecs is not supported in this browser.');
@@ -103,6 +107,7 @@ export class ScrcpyMirrorSession {
       video: true,
       audio: false,
       control: true,
+      tunnelForward: true,
       maxSize: 1080,
       videoBitRate: 4_000_000,
       maxFps: 30,

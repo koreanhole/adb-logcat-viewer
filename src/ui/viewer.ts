@@ -1,4 +1,6 @@
+import type { Adb } from '@yume-chan/adb';
 import { filterEntries, matchesFilter } from '../core/filter';
+import { NativeAdbClient, type NativeAdbDeviceInfo } from '../core/native-adb-client';
 import { parseLogLine, parseLogText } from '../core/parser';
 import {
   AndroidKeyCode,
@@ -27,19 +29,29 @@ const SPLIT_HEIGHT_STORAGE_KEY = 'adbLogcatMirrorHeight';
 
 type SourceMode = 'usb' | 'file';
 
+interface UnifiedDevice {
+  id: string; // "adb:<serial>" or "usb:<serial>"
+  kind: 'adb' | 'usb';
+  serial: string;
+  label: string;
+  ready: boolean;
+  usb?: WebUsbDeviceInfo;
+}
+
+const nativeAdb = new NativeAdbClient();
 const webUsb = new WebUsbAdbClient();
 
 let mode: SourceMode = 'usb';
 let allEntries: LogEntry[] = [];
 let filteredEntries: LogEntry[] = [];
 let nextId = 1;
-let stopUsbStream: (() => Promise<void>) | null = null;
-let isUsbStreaming = false;
+let stopLogcatStream: (() => Promise<void>) | null = null;
+let isLogcatStreaming = false;
 let mirrorSession: ScrcpyMirrorSession | null = null;
-let mirrorDeviceSerial: string | null = null;
+let mirrorCloser: (() => Promise<void>) | null = null;
 let isMirroring = false;
-let usbDevices: WebUsbDeviceInfo[] = [];
-let usbErrorMessage: string | null = null;
+let devices: UnifiedDevice[] = [];
+let deviceErrorMessage: string | null = null;
 let selectedEntry: LogEntry | null = null;
 
 const filterState: FilterState = {
@@ -55,6 +67,7 @@ const el = {
   modeUsbBtn: document.getElementById('mode-usb-btn') as HTMLButtonElement,
   modeFileBtn: document.getElementById('mode-file-btn') as HTMLButtonElement,
   usbControls: document.getElementById('usb-controls') as HTMLDivElement,
+  refreshDevicesBtn: document.getElementById('refresh-devices-btn') as HTMLButtonElement,
   usbConnectBtn: document.getElementById('usb-connect-btn') as HTMLButtonElement,
   usbDeviceSelect: document.getElementById('usb-device-select') as HTMLSelectElement,
   usbStreamToggleBtn: document.getElementById('usb-stream-toggle-btn') as HTMLButtonElement,
@@ -137,31 +150,27 @@ function setNavButtonsEnabled(enabled: boolean): void {
 }
 
 function updateOverlay(): void {
-  if (mode === 'usb' && usbErrorMessage) {
+  if (mode === 'usb' && deviceErrorMessage) {
     el.stateOverlay.classList.remove('hidden');
-    el.stateTitle.textContent = 'USB connection error';
-    el.stateBody.textContent = usbErrorMessage;
+    el.stateTitle.textContent = 'Device connection error';
+    el.stateBody.textContent = deviceErrorMessage;
     return;
   }
 
   if (allEntries.length === 0) {
     el.stateOverlay.classList.remove('hidden');
     if (mode === 'usb') {
-      if (!webUsb.isSupported()) {
-        el.stateTitle.textContent = 'WebUSB is unavailable in this browser';
-        el.stateBody.textContent =
-          'Use Google Chrome on desktop for Live USB, or switch to Log File to open a saved log.';
-      } else if (isUsbStreaming) {
-        el.stateTitle.textContent = 'Waiting for USB logcat output';
-        el.stateBody.textContent =
-          'Connected over USB. If prompted on your Android screen, approve USB debugging.';
-      } else if (usbDevices.length > 0) {
-        el.stateTitle.textContent = 'USB device paired';
+      const readyCount = devices.filter((d) => d.ready).length;
+      if (isLogcatStreaming) {
+        el.stateTitle.textContent = 'Waiting for logcat output';
+        el.stateBody.textContent = 'Connected to device. New log lines will appear here.';
+      } else if (readyCount > 0) {
+        el.stateTitle.textContent = 'Android device ready';
         el.stateBody.textContent = 'Click Start Logcat or Start Mirror in the toolbar.';
       } else {
-        el.stateTitle.textContent = 'Connect an Android device via USB';
+        el.stateTitle.textContent = 'Connect an Android device or emulator';
         el.stateBody.textContent =
-          'Click Connect USB to stream live logcat directly in Chrome, or switch to Log File to open a saved log.';
+          'Start an Android Emulator and click Refresh, or click Connect USB to pair a physical device.';
       }
     } else {
       el.stateTitle.textContent = 'Open a saved log file';
@@ -243,12 +252,19 @@ function closeInspector(): void {
   el.inspector.classList.add('hidden');
 }
 
-function renderUsbDevices(preferredSerial?: string): void {
+function getSelectedDevice(): UnifiedDevice | undefined {
+  const id = el.usbDeviceSelect.value;
+  return devices.find((d) => d.id === id);
+}
+
+function renderDevices(preferredId?: string): void {
+  const previousId = preferredId ?? el.usbDeviceSelect.value;
   el.usbDeviceSelect.replaceChildren();
-  if (usbDevices.length === 0) {
+
+  if (devices.length === 0) {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'No USB device paired';
+    opt.textContent = 'No device detected';
     el.usbDeviceSelect.appendChild(opt);
     el.usbStreamToggleBtn.disabled = true;
     el.usbMirrorToggleBtn.disabled = true;
@@ -256,125 +272,177 @@ function renderUsbDevices(preferredSerial?: string): void {
     return;
   }
 
-  for (const dev of usbDevices) {
+  for (const dev of devices) {
     const opt = document.createElement('option');
-    opt.value = dev.serial;
-    opt.textContent = dev.name;
+    opt.value = dev.id;
+    opt.textContent = dev.label;
+    opt.disabled = !dev.ready;
     el.usbDeviceSelect.appendChild(opt);
   }
 
-  if (preferredSerial && usbDevices.some((d) => d.serial === preferredSerial)) {
-    el.usbDeviceSelect.value = preferredSerial;
+  if (previousId && devices.some((d) => d.id === previousId && d.ready)) {
+    el.usbDeviceSelect.value = previousId;
   } else {
-    el.usbDeviceSelect.value = usbDevices[0].serial;
+    const firstReady = devices.find((d) => d.ready);
+    if (firstReady) {
+      el.usbDeviceSelect.value = firstReady.id;
+    }
   }
-  el.usbStreamToggleBtn.disabled = false;
-  el.usbMirrorToggleBtn.disabled = false;
-  el.usbClearDeviceBtn.disabled = false;
+
+  const hasReady = devices.some((d) => d.ready);
+  el.usbStreamToggleBtn.disabled = !hasReady;
+  el.usbMirrorToggleBtn.disabled = !hasReady;
+  el.usbClearDeviceBtn.disabled = !hasReady;
 }
 
-async function refreshUsbDevices(preferredSerial?: string): Promise<void> {
-  if (!webUsb.isSupported()) {
-    el.usbConnectBtn.disabled = true;
-    renderUsbDevices();
-    setStatus('WebUSB unavailable', 'error');
-    updateOverlay();
-    return;
+async function refreshDevices(preferredId?: string): Promise<void> {
+  const nextDevices: UnifiedDevice[] = [];
+
+  if (nativeAdb.isAvailable()) {
+    try {
+      const adbList: NativeAdbDeviceInfo[] = await nativeAdb.listDevices();
+      for (const dev of adbList) {
+        nextDevices.push({
+          id: `adb:${dev.serial}`,
+          kind: 'adb',
+          serial: dev.serial,
+          label: `${dev.name} [${dev.state}]`,
+          ready: dev.state === 'device'
+        });
+      }
+    } catch {
+      // Native host may not be installed; continue to WebUSB devices
+    }
   }
 
-  usbDevices = await webUsb.listAuthorizedDevices();
-  renderUsbDevices(preferredSerial);
-  if (usbDevices.length > 0) {
-    setStatus(`USB ready (${usbDevices.length})`, 'idle');
+  if (webUsb.isSupported()) {
+    try {
+      const usbList = await webUsb.listAuthorizedDevices();
+      for (const dev of usbList) {
+        if (nextDevices.some((d) => d.serial === dev.serial && d.ready)) {
+          continue;
+        }
+        nextDevices.push({
+          id: `usb:${dev.serial}`,
+          kind: 'usb',
+          serial: dev.serial,
+          label: `${dev.name} [USB]`,
+          ready: true,
+          usb: dev
+        });
+      }
+    } catch {
+      // Ignore WebUSB enumeration failure
+    }
   } else {
-    setStatus('Ready (Connect USB)', 'idle');
+    el.usbConnectBtn.disabled = true;
+  }
+
+  devices = nextDevices;
+  renderDevices(preferredId);
+
+  const readyCount = devices.filter((d) => d.ready).length;
+  if (readyCount > 0) {
+    setStatus(`Ready (${readyCount} device${readyCount > 1 ? 's' : ''})`, 'idle');
+  } else {
+    setStatus('No devices', 'idle');
   }
   updateOverlay();
 }
 
-async function stopUsbLiveStream(): Promise<void> {
-  if (stopUsbStream) {
-    const fn = stopUsbStream;
-    stopUsbStream = null;
+async function stopLogcat(): Promise<void> {
+  if (stopLogcatStream) {
+    const fn = stopLogcatStream;
+    stopLogcatStream = null;
     await fn();
   }
-  isUsbStreaming = false;
+  isLogcatStreaming = false;
   el.usbStreamToggleBtn.textContent = 'Start Logcat';
-  el.usbStreamToggleBtn.classList.remove('btn-primary');
-  if (!usbErrorMessage && !isMirroring) {
+  el.usbStreamToggleBtn.classList.add('btn-primary');
+  if (!deviceErrorMessage && !isMirroring) {
     setStatus('Stopped', 'idle');
   }
   updateOverlay();
 }
 
-async function startUsbLiveStream(): Promise<void> {
-  const serial = el.usbDeviceSelect.value;
-  const device = usbDevices.find((d) => d.serial === serial);
-  if (!device) {
-    setStatus('No USB device selected', 'error');
+async function startLogcat(): Promise<void> {
+  const device = getSelectedDevice();
+  if (!device || !device.ready) {
+    setStatus('No device selected', 'error');
     return;
   }
 
-  await stopUsbLiveStream();
-  usbErrorMessage = null;
-  isUsbStreaming = true;
+  await stopLogcat();
+  deviceErrorMessage = null;
+  isLogcatStreaming = true;
   el.usbStreamToggleBtn.textContent = 'Stop Logcat';
-  el.usbStreamToggleBtn.classList.add('btn-primary');
-  setStatus('Authorizing USB...', 'idle');
+  el.usbStreamToggleBtn.classList.remove('btn-primary');
+  setStatus('Connecting logcat...', 'idle');
   updateOverlay();
 
-  try {
-    stopUsbStream = await webUsb.startLogcat(device, {
-      onAuthPrompt: () => {
-        setStatus('Check USB prompt on device...', 'idle');
-      },
-      onOpen: () => {
-        setStatus(`Live: ${device.serial}`, 'live');
-        updateOverlay();
-      },
-      onLines: (lines) => {
-        appendLines(lines);
-      },
-      onError: (msg) => {
-        usbErrorMessage = msg;
-        setStatus('USB error', 'error');
-        void stopUsbLiveStream();
-      },
-      onExit: () => {
-        if (isUsbStreaming) {
-          void stopUsbLiveStream();
-        }
+  const handlers = {
+    onAuthPrompt: () => {
+      setStatus('Check USB prompt on device...', 'idle');
+    },
+    onOpen: () => {
+      setStatus(`Live: ${device.serial}`, 'live');
+      updateOverlay();
+    },
+    onLines: (lines: string[]) => {
+      appendLines(lines);
+    },
+    onError: (msg: string) => {
+      deviceErrorMessage = msg;
+      setStatus('Logcat error', 'error');
+      void stopLogcat();
+    },
+    onExit: () => {
+      if (isLogcatStreaming) {
+        void stopLogcat();
       }
-    });
+    }
+  };
+
+  try {
+    if (device.kind === 'adb') {
+      stopLogcatStream = await nativeAdb.startLogcat(device.serial, handlers);
+    } else if (device.usb) {
+      stopLogcatStream = await webUsb.startLogcat(device.usb, handlers);
+    }
   } catch (err) {
-    const msg = formatWebUsbError(err);
-    usbErrorMessage = msg || null;
+    const msg = device.kind === 'usb'
+      ? formatWebUsbError(err)
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    deviceErrorMessage = msg || null;
     if (msg) {
-      setStatus('USB error', 'error');
+      setStatus('Logcat error', 'error');
     } else {
       setStatus('Cancelled', 'idle');
     }
-    await stopUsbLiveStream();
+    await stopLogcat();
   }
 }
 
 async function stopMirror(): Promise<void> {
   const session = mirrorSession;
-  const serial = mirrorDeviceSerial;
+  const closer = mirrorCloser;
   mirrorSession = null;
-  mirrorDeviceSerial = null;
+  mirrorCloser = null;
   isMirroring = false;
   el.usbMirrorToggleBtn.textContent = 'Start Mirror';
   el.usbMirrorToggleBtn.classList.remove('active');
   setNavButtonsEnabled(false);
   el.mirrorRes.textContent = 'Idle';
+  el.mirrorRes.removeAttribute('data-frames');
   el.mirrorEmpty.classList.remove('hidden');
 
   if (session) {
     await session.stop();
   }
-  if (serial) {
-    await webUsb.releaseAdb(serial);
+  if (closer) {
+    await closer();
   }
 }
 
@@ -396,7 +464,11 @@ function attachMirrorInput(canvas: HTMLCanvasElement, session: ScrcpyMirrorSessi
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     pointerDown = true;
-    canvas.setPointerCapture(event.pointerId);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active pointerId
+    }
     sendPointer(AndroidMotionEventAction.Down, event);
   });
 
@@ -436,15 +508,14 @@ function attachMirrorInput(canvas: HTMLCanvasElement, session: ScrcpyMirrorSessi
 }
 
 async function startMirror(): Promise<void> {
-  const serial = el.usbDeviceSelect.value;
-  const device = usbDevices.find((d) => d.serial === serial);
-  if (!device) {
-    setStatus('No USB device selected', 'error');
+  const device = getSelectedDevice();
+  if (!device || !device.ready) {
+    setStatus('No device selected', 'error');
     return;
   }
 
   await stopMirror();
-  usbErrorMessage = null;
+  deviceErrorMessage = null;
   isMirroring = true;
   el.usbMirrorToggleBtn.textContent = 'Stop Mirror';
   el.usbMirrorToggleBtn.classList.add('active');
@@ -452,10 +523,24 @@ async function startMirror(): Promise<void> {
   el.mirrorEmpty.classList.add('hidden');
 
   try {
-    const adb = await webUsb.acquireAdb(device, () => {
-      setStatus('Check USB prompt on device...', 'idle');
-    });
-    mirrorDeviceSerial = device.serial;
+    let adb: Adb;
+    if (device.kind === 'adb') {
+      const nativeConn = await nativeAdb.createAdb(device.serial);
+      adb = nativeConn;
+      mirrorCloser = async () => {
+        await nativeConn.close().catch(() => {});
+      };
+    } else if (device.usb) {
+      const usbDev = device.usb;
+      adb = await webUsb.acquireAdb(usbDev, () => {
+        setStatus('Check USB prompt on device...', 'idle');
+      });
+      mirrorCloser = async () => {
+        await webUsb.releaseAdb(usbDev.serial);
+      };
+    } else {
+      throw new Error('No compatible device transport.');
+    }
 
     const session = new ScrcpyMirrorSession();
     mirrorSession = session;
@@ -464,10 +549,11 @@ async function startMirror(): Promise<void> {
       stageEl: el.mirrorStage,
       onVideoSize: (w, h) => {
         el.mirrorRes.textContent = `${w} x ${h}`;
+        el.mirrorRes.dataset.frames = String(session.framesRendered);
       },
       onError: (msg) => {
         el.mirrorRes.textContent = 'Error';
-        usbErrorMessage = msg;
+        deviceErrorMessage = msg;
         updateOverlay();
       },
       onExit: () => {
@@ -481,8 +567,12 @@ async function startMirror(): Promise<void> {
     setNavButtonsEnabled(true);
     setStatus(`Live: ${device.serial}`, 'live');
   } catch (err) {
-    const msg = formatWebUsbError(err);
-    usbErrorMessage = msg || null;
+    const msg = device.kind === 'usb'
+      ? formatWebUsbError(err)
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    deviceErrorMessage = msg || null;
     if (msg) {
       setStatus('Mirror error', 'error');
     }
@@ -506,14 +596,14 @@ function setMode(nextMode: SourceMode): void {
   el.paneResizer.classList.toggle('hidden', mode !== 'usb');
 
   if (mode !== 'usb') {
-    if (isUsbStreaming) void stopUsbLiveStream();
+    if (isLogcatStreaming) void stopLogcat();
     if (isMirroring) void stopMirror();
   }
 
-  usbErrorMessage = null;
+  deviceErrorMessage = null;
 
   if (mode === 'usb') {
-    void refreshUsbDevices();
+    void refreshDevices();
   } else {
     setStatus('File mode', 'idle');
     updateOverlay();
@@ -560,7 +650,7 @@ function exportFilteredLogs(): void {
   URL.revokeObjectURL(url);
 }
 
-// Split pane resizer (mouse drag + keyboard ArrowUp/ArrowDown + localStorage persistence)
+// Split pane resizer
 function applyMirrorPaneHeight(desiredHeight: number): void {
   const totalHeight = el.splitWorkspace.clientHeight || window.innerHeight - 48;
   const clamped = clampSplitHeight(desiredHeight, totalHeight);
@@ -620,18 +710,20 @@ el.paneResizer.addEventListener('keydown', (event) => {
 el.modeUsbBtn.addEventListener('click', () => setMode('usb'));
 el.modeFileBtn.addEventListener('click', () => setMode('file'));
 
-// Live USB bindings
+// Device bindings
+el.refreshDevicesBtn.addEventListener('click', () => void refreshDevices());
+
 el.usbConnectBtn.addEventListener('click', async () => {
-  usbErrorMessage = null;
+  deviceErrorMessage = null;
   try {
     const dev = await webUsb.requestDevice();
     if (!dev) return;
-    await refreshUsbDevices(dev.serial);
-    await startUsbLiveStream();
+    await refreshDevices(`usb:${dev.serial}`);
+    await startLogcat();
   } catch (err) {
     const msg = formatWebUsbError(err);
     if (msg) {
-      usbErrorMessage = msg;
+      deviceErrorMessage = msg;
       setStatus('USB error', 'error');
       updateOverlay();
     }
@@ -639,10 +731,10 @@ el.usbConnectBtn.addEventListener('click', async () => {
 });
 
 el.usbStreamToggleBtn.addEventListener('click', () => {
-  if (isUsbStreaming) {
-    void stopUsbLiveStream();
+  if (isLogcatStreaming) {
+    void stopLogcat();
   } else {
-    void startUsbLiveStream();
+    void startLogcat();
   }
 });
 
@@ -655,20 +747,27 @@ el.usbMirrorToggleBtn.addEventListener('click', () => {
 });
 
 el.usbClearDeviceBtn.addEventListener('click', async () => {
-  const serial = el.usbDeviceSelect.value;
-  const device = usbDevices.find((d) => d.serial === serial);
-  if (!device) return;
+  const device = getSelectedDevice();
+  if (!device || !device.ready) return;
   try {
-    await webUsb.clearLogcat(device);
+    if (device.kind === 'adb') {
+      await nativeAdb.clearLogcat(device.serial);
+    } else if (device.usb) {
+      await webUsb.clearLogcat(device.usb);
+    }
     allEntries = [];
     filteredEntries = [];
     closeInspector();
     applyFilters();
   } catch (err) {
-    const msg = formatWebUsbError(err);
+    const msg = device.kind === 'usb'
+      ? formatWebUsbError(err)
+      : err instanceof Error
+        ? err.message
+        : String(err);
     if (msg) {
-      usbErrorMessage = msg;
-      setStatus('USB error', 'error');
+      deviceErrorMessage = msg;
+      setStatus('Clear error', 'error');
       updateOverlay();
     }
   }
@@ -821,5 +920,5 @@ el.logContainer.addEventListener('drop', (event) => {
   }
 });
 
-// Initial load: standalone Live USB mode
-void refreshUsbDevices();
+// Initial load: auto-detect Native ADB & WebUSB devices
+void refreshDevices();
