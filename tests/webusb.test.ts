@@ -25,7 +25,7 @@ describe('formatWebUsbError', () => {
   it('explains adb kill-server when USB interface is busy', () => {
     const msg = formatWebUsbError(new Error('Unable to claim interface.'));
     expect(msg).toContain('adb kill-server');
-    expect(msg).toContain('Local Bridge');
+    expect(msg).toContain('Connect USB');
   });
 
   it('returns empty string when user cancels device picker', () => {

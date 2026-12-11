@@ -24,11 +24,3 @@ export interface FilterState {
   messageOperator: LogicalOperator;
   caseSensitive: boolean;
 }
-
-export interface AdbDevice {
-  serial: string;
-  state: string;
-  model: string;
-  product: string;
-  device: string;
-}

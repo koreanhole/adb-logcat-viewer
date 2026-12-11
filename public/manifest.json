@@ -2,12 +2,8 @@
   "manifest_version": 3,
   "name": "ADB Logcat Viewer",
   "version": "0.1.0",
-  "description": "Real-time ADB logcat and saved log file viewer with level, tag, and message AND/OR filtering.",
+  "description": "Real-time WebUSB ADB logcat and saved log file viewer with level, tag, and message AND/OR filtering.",
   "permissions": ["tabs"],
-  "host_permissions": [
-    "http://127.0.0.1/*",
-    "http://localhost/*"
-  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"

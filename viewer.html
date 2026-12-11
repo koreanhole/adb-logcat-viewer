@@ -17,16 +17,7 @@
             role="tab"
             aria-selected="true"
           >
-            USB Direct
-          </button>
-          <button
-            id="mode-live-btn"
-            class="tab-btn"
-            type="button"
-            role="tab"
-            aria-selected="false"
-          >
-            Local Bridge
+            Live USB
           </button>
           <button
             id="mode-file-btn"
@@ -56,27 +47,6 @@
             type="button"
             disabled
             title="Clear device logcat buffer (logcat -c)"
-          >
-            Clear Device
-          </button>
-        </div>
-
-        <div id="live-controls" class="toolbar-group hidden">
-          <label class="sr-only" for="device-select">ADB Device</label>
-          <select id="device-select" class="control-select" aria-label="ADB Device">
-            <option value="">No devices</option>
-          </select>
-          <button id="refresh-devices-btn" class="btn" type="button" title="Refresh ADB devices">
-            Refresh
-          </button>
-          <button id="stream-toggle-btn" class="btn btn-primary" type="button">
-            Start
-          </button>
-          <button
-            id="clear-device-btn"
-            class="btn"
-            type="button"
-            title="Clear device logcat buffer (adb logcat -c)"
           >
             Clear Device
           </button>
@@ -200,16 +170,8 @@
           <div id="state-card" class="state-card">
             <h2 id="state-title" class="state-title">Connect an Android device via USB</h2>
             <p id="state-body" class="state-body">
-              Click Connect USB to stream live logcat directly in Chrome. No local server required. For Android Emulators, switch to Local Bridge.
+              Click Connect USB to stream live logcat directly in Chrome, or switch to Log File to open a saved log.
             </p>
-            <div id="state-actions" class="state-actions hidden">
-              <code id="bridge-cmd" class="code-cmd">npm run bridge</code>
-              <button id="copy-cmd-btn" class="btn" type="button">Copy Command</button>
-              <button id="retry-bridge-btn" class="btn btn-primary" type="button">Retry Connection</button>
-            </div>
-            <div id="usb-error-actions" class="state-actions hidden">
-              <button id="switch-bridge-btn" class="btn btn-primary" type="button">Switch to Local Bridge</button>
-            </div>
           </div>
         </div>
 

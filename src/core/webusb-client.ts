@@ -54,7 +54,7 @@ export function formatWebUsbError(err: unknown): string {
     lower.includes('already in use') ||
     lower.includes('networkerror')
   ) {
-    return 'USB interface is busy (another adb server is holding it). Run "adb kill-server" once or switch to Local Bridge.';
+    return 'USB interface is busy (another adb server is holding it). Run "adb kill-server" once and click Connect USB again.';
   }
   if (lower.includes('unauthorized') || lower.includes('authentication')) {
     return 'USB debugging authorization was rejected or timed out. Accept the RSA prompt on your Android device.';

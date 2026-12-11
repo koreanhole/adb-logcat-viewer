@@ -8,7 +8,6 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/prepare-extension.mjs",
     "test": "vitest run",
-    "bridge": "node bridge/server.mjs",
     "package": "npm run build && node scripts/package-zip.mjs"
   },
   "devDependencies": {

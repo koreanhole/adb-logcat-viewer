@@ -10,11 +10,10 @@ The GitHub Actions workflow (`.github/workflows/release.yml`) automatically uplo
 ## 2. Ready-to-Paste Store Listing Disclosures
 
 ### Single Purpose
-> View real-time Android `adb logcat` streams from a local ADB bridge and inspect saved `.log`/`.txt` files with level, tag, and message filtering.
+> View real-time Android `adb logcat` streams directly over WebUSB and inspect saved `.log`/`.txt` files with level, tag, and message filtering.
 
 ### Permission Justifications
 - **`tabs`**: Opens or focuses the extension's `viewer.html` tab when the user clicks the extension toolbar icon.
-- **`http://127.0.0.1/*` and `http://localhost/*`**: Connects exclusively to the developer's local ADB bridge (`127.0.0.1:27183`) to list connected ADB devices and stream `adb logcat` output.
 
 ### Privacy Policy
 This extension does not collect, store, transmit, or sell any user data or telemetry to external servers. All log data stays strictly on the user's local machine.

@@ -11,5 +11,4 @@ All new features, UI changes, and bug fixes in this repository MUST be developed
 ## Commands
 - `npm test` — Run Vitest unit tests.
 - `npm run build` — Type-check, build extension into `dist/`, and copy manifest/icons.
-- `npm run bridge` — Start local ADB bridge on `http://127.0.0.1:27183`.
 - `npm run package` — Build and package `dist/` into `release/`.
