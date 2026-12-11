@@ -21,6 +21,7 @@ import {
   formatWebUsbError,
   type WebUsbDeviceInfo
 } from '../core/webusb-client';
+import { SessionTakeover } from '../core/session-takeover';
 import { AddonPanelHost, type AddonDeviceContext } from './addon-registry';
 import { AdbShellPanel } from './adb-shell-panel';
 import { VirtualLogList } from './virtual-list';
@@ -50,9 +51,11 @@ let nextId = 1;
 let stopLogcatStream: (() => Promise<void>) | null = null;
 let isLogcatStreaming = false;
 let logcatSessionToken = 0;
+let activeLogcatSerial: string | null = null;
 let mirrorSession: ScrcpyMirrorSession | null = null;
 let mirrorCloser: (() => Promise<void>) | null = null;
 let isMirroring = false;
+let activeMirrorSerial: string | null = null;
 let devices: UnifiedDevice[] = [];
 let deviceErrorMessage: string | null = null;
 let selectedEntry: LogEntry | null = null;
@@ -277,6 +280,7 @@ const adbShellPanel = new AdbShellPanel(async (command, handlers) => {
     return nativeAdb.runShellCommand(device.serial, command, handlers);
   }
   if (device.usb) {
+    await sessionTakeover.requestTakeover(device.serial);
     return webUsb.runShellCommand(device.usb, command, handlers, () => {
       setStatus('Check USB prompt on device...', 'idle');
     });
@@ -285,6 +289,50 @@ const adbShellPanel = new AdbShellPanel(async (command, handlers) => {
 });
 
 addonHost.register(adbShellPanel);
+
+function isRetryableWebUsbBusyError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    msg.includes('access denied') ||
+    msg.includes('securityerror') ||
+    msg.includes('unable to claim interface') ||
+    msg.includes('devicebusy') ||
+    msg.includes('already in use') ||
+    msg.includes('networkerror')
+  );
+}
+
+const sessionTakeover = new SessionTakeover({
+  hasActiveSession: (serial) => {
+    if (serial === '*') {
+      return Boolean(activeLogcatSerial || activeMirrorSerial || webUsb.hasActiveConnection());
+    }
+    return (
+      activeLogcatSerial === serial ||
+      activeMirrorSerial === serial ||
+      webUsb.hasActiveConnection(serial)
+    );
+  },
+  onYield: async (serial) => {
+    const matches = (current: string | null) =>
+      Boolean(current && (serial === '*' || current === serial));
+
+    if (matches(activeLogcatSerial) || isLogcatStreaming) {
+      await stopLogcat(true);
+    }
+    if (matches(activeMirrorSerial) || isMirroring) {
+      await stopMirror();
+    }
+    await adbShellPanel.cancelActiveCommand();
+    if (serial === '*') {
+      await webUsb.forceReleaseAll();
+    } else {
+      await webUsb.forceRelease(serial);
+    }
+    setStatus('Session moved to another tab', 'idle');
+    updateOverlay();
+  }
+});
 
 function syncAddonDevice(): void {
   const selected = getSelectedDevice();
@@ -395,6 +443,7 @@ async function refreshDevices(preferredId?: string): Promise<void> {
 
 async function stopLogcat(silent = false): Promise<void> {
   logcatSessionToken += 1;
+  activeLogcatSerial = null;
   if (stopLogcatStream) {
     const fn = stopLogcatStream;
     stopLogcatStream = null;
@@ -417,9 +466,13 @@ async function startLogcat(): Promise<void> {
   }
 
   await stopLogcat(true);
+  if (device.kind === 'usb') {
+    await sessionTakeover.requestTakeover(device.serial);
+  }
   const sessionToken = ++logcatSessionToken;
   deviceErrorMessage = null;
   isLogcatStreaming = true;
+  activeLogcatSerial = device.serial;
   el.usbStreamToggleBtn.textContent = 'Stop Logcat';
   el.usbStreamToggleBtn.classList.remove('btn-primary');
   setStatus('Connecting logcat...', 'idle');
@@ -453,13 +506,28 @@ async function startLogcat(): Promise<void> {
     }
   };
 
+  const openStream = async () => {
+    if (device.kind === 'adb') {
+      return nativeAdb.startLogcat(device.serial, handlers);
+    }
+    if (device.usb) {
+      return webUsb.startLogcat(device.usb, handlers);
+    }
+    return null;
+  };
+
   try {
-    const closer =
-      device.kind === 'adb'
-        ? await nativeAdb.startLogcat(device.serial, handlers)
-        : device.usb
-          ? await webUsb.startLogcat(device.usb, handlers)
-          : null;
+    let closer: (() => Promise<void>) | null = null;
+    try {
+      closer = await openStream();
+    } catch (err) {
+      if (device.kind === 'usb' && isRetryableWebUsbBusyError(err)) {
+        await new Promise((r) => setTimeout(r, 200));
+        closer = await openStream();
+      } else {
+        throw err;
+      }
+    }
     if (sessionToken !== logcatSessionToken) {
       await closer?.();
       return;
@@ -504,6 +572,9 @@ async function clearLogcat(): Promise<void> {
     if (wasStreaming) {
       await stopLogcat(true);
     }
+    if (device.kind === 'usb') {
+      await sessionTakeover.requestTakeover(device.serial);
+    }
     if (device.kind === 'adb') {
       await nativeAdb.clearLogcat(device.serial);
     } else if (device.usb) {
@@ -539,6 +610,7 @@ async function stopMirror(): Promise<void> {
   mirrorSession = null;
   mirrorCloser = null;
   isMirroring = false;
+  activeMirrorSerial = null;
   el.usbMirrorToggleBtn.textContent = 'Start Mirror';
   el.usbMirrorToggleBtn.classList.remove('active');
   setNavButtonsEnabled(false);
@@ -624,8 +696,10 @@ async function startMirror(): Promise<void> {
   }
 
   await stopMirror();
+  await sessionTakeover.requestTakeover(device.serial);
   deviceErrorMessage = null;
   isMirroring = true;
+  activeMirrorSerial = device.serial;
   el.usbMirrorToggleBtn.textContent = 'Stop Mirror';
   el.usbMirrorToggleBtn.classList.add('active');
   el.mirrorRes.textContent = 'Starting...';
@@ -641,9 +715,20 @@ async function startMirror(): Promise<void> {
       };
     } else if (device.usb) {
       const usbDev = device.usb;
-      adb = await webUsb.acquireAdb(usbDev, () => {
-        setStatus('Check USB prompt on device...', 'idle');
-      });
+      const acquireUsb = () =>
+        webUsb.acquireAdb(usbDev, () => {
+          setStatus('Check USB prompt on device...', 'idle');
+        });
+      try {
+        adb = await acquireUsb();
+      } catch (err) {
+        if (isRetryableWebUsbBusyError(err)) {
+          await new Promise((r) => setTimeout(r, 200));
+          adb = await acquireUsb();
+        } else {
+          throw err;
+        }
+      }
       mirrorCloser = async () => {
         await webUsb.releaseAdb(usbDev.serial);
       };
@@ -1007,6 +1092,11 @@ el.logContainer.addEventListener('drop', (event) => {
   if (file) {
     void loadFile(file);
   }
+});
+
+window.addEventListener('pagehide', () => {
+  void webUsb.forceReleaseAll();
+  sessionTakeover.dispose();
 });
 
 // Initial load: auto-detect Native ADB & WebUSB devices

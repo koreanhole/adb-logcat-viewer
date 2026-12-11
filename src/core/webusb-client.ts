@@ -66,7 +66,7 @@ export function formatWebUsbError(err: unknown): string {
   }
   if (lower.includes('access denied') || lower.includes('securityerror')) {
     const detail = err instanceof Error && err.name ? `${err.name}: ${msg}` : msg;
-    return `USB access was denied by the browser or OS (${detail}).`;
+    return `USB access was denied by the browser or OS (${detail}). If another app or adb server holds the device, run "adb kill-server" (or use Native ADB) and retry.`;
   }
   return msg;
 }
@@ -82,6 +82,7 @@ function toDeviceInfo(dev: AdbDaemonWebUsbDevice): WebUsbDeviceInfo {
 
 interface SharedConnection {
   adb: Adb;
+  device: WebUsbDeviceInfo;
   refCount: number;
 }
 
@@ -162,11 +163,29 @@ export class WebUsbAdbClient {
       if (entry) {
         entry.refCount += 1;
       } else {
-        this.connections.set(device.serial, { adb, refCount: 1 });
+        this.connections.set(device.serial, { adb, device, refCount: 1 });
       }
       return adb;
     } finally {
       this.pendingConnects.delete(device.serial);
+    }
+  }
+
+  hasActiveConnection(serial?: string): boolean {
+    if (serial && serial !== '*') {
+      return this.connections.has(serial) || this.pendingConnects.has(serial);
+    }
+    return this.connections.size > 0 || this.pendingConnects.size > 0;
+  }
+
+  private async closeConnectionEntry(entry: SharedConnection): Promise<void> {
+    try {
+      await entry.adb.close();
+    } catch {
+      // Ignore close errors
+    }
+    if (entry.device.raw.raw.opened) {
+      await entry.device.raw.raw.close().catch(() => {});
     }
   }
 
@@ -176,12 +195,21 @@ export class WebUsbAdbClient {
     entry.refCount -= 1;
     if (entry.refCount <= 0) {
       this.connections.delete(serial);
-      try {
-        await entry.adb.close();
-      } catch {
-        // Ignore close errors
-      }
+      await this.closeConnectionEntry(entry);
     }
+  }
+
+  async forceRelease(serial: string): Promise<void> {
+    const entry = this.connections.get(serial);
+    if (!entry) return;
+    this.connections.delete(serial);
+    await this.closeConnectionEntry(entry);
+  }
+
+  async forceReleaseAll(): Promise<void> {
+    const entries = Array.from(this.connections.values());
+    this.connections.clear();
+    await Promise.all(entries.map((entry) => this.closeConnectionEntry(entry)));
   }
 
   async startLogcat(

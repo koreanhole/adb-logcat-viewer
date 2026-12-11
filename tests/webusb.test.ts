@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { LineSplitter, formatWebUsbError } from '../src/core/webusb-client';
+import { describe, expect, it, vi } from 'vitest';
+import { LineSplitter, WebUsbAdbClient, formatWebUsbError } from '../src/core/webusb-client';
 
 describe('LineSplitter', () => {
   it('buffers partial chunks and emits complete non-empty lines', () => {
@@ -32,11 +32,41 @@ describe('formatWebUsbError', () => {
     expect(formatWebUsbError(new Error('NotFoundError: No device selected.'))).toBe('');
   });
 
-  it('preserves underlying detail on SecurityError', () => {
+  it('preserves underlying detail and recovery hint on SecurityError', () => {
     const err = new Error('Access denied.');
     err.name = 'SecurityError';
     const msg = formatWebUsbError(err);
     expect(msg).toContain('USB access was denied');
     expect(msg).toContain('SecurityError: Access denied.');
+    expect(msg).toContain('adb kill-server');
+  });
+});
+
+describe('WebUsbAdbClient forceRelease', () => {
+  it('closes adb and underlying USBDevice on forceRelease', async () => {
+    const client = new WebUsbAdbClient();
+    const adbClose = vi.fn().mockResolvedValue(undefined);
+    const usbClose = vi.fn().mockResolvedValue(undefined);
+
+    // Inject an active shared connection to verify cleanup path
+    const connections = (client as unknown as {
+      connections: Map<string, { adb: unknown; device: unknown; refCount: number }>;
+    }).connections;
+
+    connections.set('DEV1', {
+      adb: { close: adbClose },
+      device: {
+        serial: 'DEV1',
+        name: 'Pixel',
+        raw: { raw: { opened: true, close: usbClose } }
+      },
+      refCount: 2
+    });
+
+    expect(client.hasActiveConnection('DEV1')).toBe(true);
+    await client.forceRelease('DEV1');
+    expect(client.hasActiveConnection('DEV1')).toBe(false);
+    expect(adbClose).toHaveBeenCalledTimes(1);
+    expect(usbClose).toHaveBeenCalledTimes(1);
   });
 });

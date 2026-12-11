@@ -135,6 +135,10 @@ export class AdbShellPanel implements AddonPanel {
     }
   }
 
+  async cancelActiveCommand(): Promise<void> {
+    await this.stopActiveCommand();
+  }
+
   private syncControls(): void {
     const ready = Boolean(this.device?.ready);
     const running = Boolean(this.activeCommand);
