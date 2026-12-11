@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ADB Logcat Viewer</title>
+    <link rel="stylesheet" href="./src/styles/viewer.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="toolbar" aria-label="Logcat controls">
+        <div class="toolbar-group" role="tablist" aria-label="Source mode">
+          <button
+            id="mode-live-btn"
+            class="tab-btn active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+          >
+            Live ADB
+          </button>
+          <button
+            id="mode-file-btn"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+          >
+            Log File
+          </button>
+        </div>
+
+        <div id="live-controls" class="toolbar-group">
+          <label class="sr-only" for="device-select">ADB Device</label>
+          <select id="device-select" class="control-select" aria-label="ADB Device">
+            <option value="">No devices</option>
+          </select>
+          <button id="refresh-devices-btn" class="btn" type="button" title="Refresh ADB devices">
+            Refresh
+          </button>
+          <button id="stream-toggle-btn" class="btn btn-primary" type="button">
+            Start
+          </button>
+          <button
+            id="clear-device-btn"
+            class="btn"
+            type="button"
+            title="Clear device logcat buffer (adb logcat -c)"
+          >
+            Clear Device
+          </button>
+        </div>
+
+        <div id="file-controls" class="toolbar-group hidden">
+          <input
+            id="file-input"
+            type="file"
+            accept=".log,.txt,text/plain"
+            class="sr-only"
+          />
+          <button id="open-file-btn" class="btn btn-primary" type="button">
+            Open Log File
+          </button>
+          <span id="file-name-label" class="file-label">No file loaded</span>
+        </div>
+
+        <div class="toolbar-spacer"></div>
+
+        <div class="toolbar-group">
+          <button id="clear-view-btn" class="btn" type="button" title="Clear viewer buffer">
+            Clear View
+          </button>
+          <button id="export-btn" class="btn" type="button" title="Export filtered logs">
+            Export
+          </button>
+          <button
+            id="wrap-toggle-btn"
+            class="btn"
+            type="button"
+            aria-pressed="false"
+            title="Toggle line wrapping"
+          >
+            Wrap
+          </button>
+          <button
+            id="autoscroll-toggle-btn"
+            class="btn active"
+            type="button"
+            aria-pressed="true"
+            title="Auto-scroll to latest logs"
+          >
+            Follow
+          </button>
+          <span id="status-pill" class="status-text" aria-live="polite">Idle</span>
+          <span id="count-label" class="count-text">0 / 0</span>
+        </div>
+      </header>
+
+      <section class="filter-bar" aria-label="Log filters">
+        <div class="level-group" role="group" aria-label="Log levels">
+          <button class="level-btn active" data-level="V" type="button" aria-pressed="true" title="Verbose">V</button>
+          <button class="level-btn active" data-level="D" type="button" aria-pressed="true" title="Debug">D</button>
+          <button class="level-btn active" data-level="I" type="button" aria-pressed="true" title="Info">I</button>
+          <button class="level-btn active" data-level="W" type="button" aria-pressed="true" title="Warn">W</button>
+          <button class="level-btn active" data-level="E" type="button" aria-pressed="true" title="Error">E</button>
+          <button class="level-btn active" data-level="F" type="button" aria-pressed="true" title="Fatal">F</button>
+        </div>
+
+        <div class="filter-field">
+          <label class="field-label" for="tag-filter-input">Tag</label>
+          <input
+            id="tag-filter-input"
+            class="filter-input"
+            type="text"
+            placeholder="Tag terms (space/comma, -exclude)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div class="op-group" role="group" aria-label="Tag filter operator">
+            <button id="tag-op-or" class="op-btn active" type="button" aria-pressed="true">OR</button>
+            <button id="tag-op-and" class="op-btn" type="button" aria-pressed="false">AND</button>
+          </div>
+        </div>
+
+        <div class="filter-field">
+          <label class="field-label" for="msg-filter-input">Message</label>
+          <input
+            id="msg-filter-input"
+            class="filter-input"
+            type="text"
+            placeholder="Message terms (space/comma, -exclude)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div class="op-group" role="group" aria-label="Message filter operator">
+            <button id="msg-op-or" class="op-btn active" type="button" aria-pressed="true">OR</button>
+            <button id="msg-op-and" class="op-btn" type="button" aria-pressed="false">AND</button>
+          </div>
+        </div>
+
+        <div class="filter-actions">
+          <button
+            id="case-toggle-btn"
+            class="btn"
+            type="button"
+            aria-pressed="false"
+            title="Toggle case-sensitive matching"
+          >
+            Aa
+          </button>
+          <button id="reset-filters-btn" class="btn" type="button">
+            Reset
+          </button>
+        </div>
+      </section>
+
+      <div class="column-header" aria-hidden="true">
+        <span class="col-time">Time</span>
+        <span class="col-pid">PID/TID</span>
+        <span class="col-lvl">Lvl</span>
+        <span class="col-tag">Tag</span>
+        <span class="col-msg">Message</span>
+      </div>
+
+      <main id="log-container" class="log-container" tabindex="0" aria-label="Logcat output">
+        <div id="log-viewport" class="log-viewport"></div>
+
+        <div id="state-overlay" class="state-overlay" aria-live="polite">
+          <div id="state-card" class="state-card">
+            <h2 id="state-title" class="state-title">Connect to an ADB device</h2>
+            <p id="state-body" class="state-body">
+              Select a device from the toolbar and click Start, or switch to Log File to open a saved log.
+            </p>
+            <div id="state-actions" class="state-actions hidden">
+              <code id="bridge-cmd" class="code-cmd">npm run bridge</code>
+              <button id="copy-cmd-btn" class="btn" type="button">Copy Command</button>
+              <button id="retry-bridge-btn" class="btn btn-primary" type="button">Retry Connection</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+          <div class="drop-card">Drop .log or .txt file to open</div>
+        </div>
+
+        <button id="jump-bottom-btn" class="jump-bottom-btn hidden" type="button">
+          Jump to bottom
+        </button>
+      </main>
+
+      <section id="inspector" class="inspector hidden" aria-label="Selected log entry">
+        <div class="inspector-header">
+          <span id="inspector-meta" class="inspector-meta"></span>
+          <div class="inspector-actions">
+            <button id="inspector-filter-tag-btn" class="btn" type="button">Filter Tag</button>
+            <button id="inspector-copy-btn" class="btn" type="button">Copy Line</button>
+            <button id="inspector-close-btn" class="btn" type="button" aria-label="Close inspector">Close</button>
+          </div>
+        </div>
+        <pre id="inspector-message" class="inspector-message"></pre>
+      </section>
+    </div>
+
+    <script type="module" src="./src/ui/viewer.ts"></script>
+  </body>
+</html>

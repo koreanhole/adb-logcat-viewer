@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "ADB Logcat Viewer",
+  "version": "0.1.0",
+  "description": "Real-time ADB logcat and saved log file viewer with level, tag, and message AND/OR filtering.",
+  "permissions": ["tabs"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open ADB Logcat Viewer"
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}
