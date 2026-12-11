@@ -5,9 +5,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 for candidate in \
   "$(command -v node 2>/dev/null || true)" \
-  "/Users/koreanhole/.nvm/versions/node/v22.17.0/bin/node" \
+  "/usr/bin/node" \
+  "/usr/local/bin/node" \
   "/opt/homebrew/bin/node" \
-  "/usr/local/bin/node"
+  "/Users/koreanhole/.nvm/versions/node/v22.17.0/bin/node"
 do
   if [ -n "$candidate" ] && [ -x "$candidate" ]; then
     exec "$candidate" "$DIR/host.mjs"

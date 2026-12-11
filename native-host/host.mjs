@@ -1,7 +1,51 @@
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ADB_HOST = '127.0.0.1';
-const ADB_PORT = Number(process.env.ADB_PORT || 5037);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_CONFIG_PATH = path.join(__dirname, 'config.json');
+
+export function resolveAdbTarget(
+  env = process.env,
+  configPath = DEFAULT_CONFIG_PATH
+) {
+  let host = '127.0.0.1';
+  let port = 5037;
+
+  if (fs.existsSync(configPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (typeof cfg?.adbHost === 'string' && cfg.adbHost.trim()) {
+        host = cfg.adbHost.trim();
+      }
+      if (Number.isFinite(Number(cfg?.adbPort)) && Number(cfg.adbPort) > 0) {
+        port = Number(cfg.adbPort);
+      }
+    } catch {
+      // Ignore malformed config.json
+    }
+  }
+
+  if (typeof env.ADB_SERVER_SOCKET === 'string') {
+    const match = env.ADB_SERVER_SOCKET.match(/^tcp:([^:]+):(\d+)$/);
+    if (match) {
+      host = match[1];
+      port = Number(match[2]);
+    }
+  }
+
+  if (typeof env.ADB_HOST === 'string' && env.ADB_HOST.trim()) {
+    host = env.ADB_HOST.trim();
+  }
+  if (env.ADB_PORT && Number.isFinite(Number(env.ADB_PORT)) && Number(env.ADB_PORT) > 0) {
+    port = Number(env.ADB_PORT);
+  }
+
+  return { host, port };
+}
+
+const { host: ADB_HOST, port: ADB_PORT } = resolveAdbTarget();
 const CHUNK_SIZE = 48 * 1024;
 
 const sockets = new Map();
@@ -92,25 +136,28 @@ function handleMessage(msg) {
   }
 }
 
-process.stdin.on('data', (chunk) => {
-  inputBuffer = Buffer.concat([inputBuffer, chunk]);
-  while (inputBuffer.length >= 4) {
-    const msgLen = inputBuffer.readUInt32LE(0);
-    if (inputBuffer.length < 4 + msgLen) break;
-    const raw = inputBuffer.subarray(4, 4 + msgLen).toString('utf8');
-    inputBuffer = inputBuffer.subarray(4 + msgLen);
-    try {
-      handleMessage(JSON.parse(raw));
-    } catch {
-      // Ignore malformed frame
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  process.stdin.on('data', (chunk) => {
+    inputBuffer = Buffer.concat([inputBuffer, chunk]);
+    while (inputBuffer.length >= 4) {
+      const msgLen = inputBuffer.readUInt32LE(0);
+      if (inputBuffer.length < 4 + msgLen) break;
+      const raw = inputBuffer.subarray(4, 4 + msgLen).toString('utf8');
+      inputBuffer = inputBuffer.subarray(4 + msgLen);
+      try {
+        handleMessage(JSON.parse(raw));
+      } catch {
+        // Ignore malformed frame
+      }
     }
-  }
-});
+  });
 
-process.stdin.on('end', () => {
-  for (const socket of sockets.values()) {
-    socket.destroy();
-  }
-  sockets.clear();
-  process.exit(0);
-});
+  process.stdin.on('end', () => {
+    for (const socket of sockets.values()) {
+      socket.destroy();
+    }
+    sockets.clear();
+    process.exit(0);
+  });
+}
