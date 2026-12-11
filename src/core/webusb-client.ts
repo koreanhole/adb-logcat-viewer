@@ -71,6 +71,29 @@ export function formatWebUsbError(err: unknown): string {
   return msg;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return Promise.race([
+    promise,
+    sleep(ms).then(() => undefined)
+  ]);
+}
+
+function isTransientBusyError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    msg.includes('access denied') ||
+    msg.includes('securityerror') ||
+    msg.includes('unable to claim interface') ||
+    msg.includes('devicebusy') ||
+    msg.includes('already in use') ||
+    msg.includes('networkerror')
+  );
+}
+
 function toDeviceInfo(dev: AdbDaemonWebUsbDevice): WebUsbDeviceInfo {
   const label = dev.name ? `${dev.name} (${dev.serial})` : dev.serial;
   return {
@@ -121,38 +144,56 @@ export class WebUsbAdbClient {
     if (!pending) {
       pending = (async () => {
         onAuthPrompt?.();
-        if (device.raw.raw.opened) {
-          await device.raw.raw.close().catch(() => {});
-        }
-        const connection = await device.raw.connect();
-        let transport: AdbDaemonTransport;
-        try {
-          transport = await AdbDaemonTransport.authenticate({
-            serial: device.serial,
-            connection,
-            credentialStore: this.credentialStore
-          });
-        } catch (err) {
-          await connection.writable.close().catch(() => {});
-          await device.raw.raw.close().catch(() => {});
-          throw err;
-        }
-        const adb = new Adb(transport);
-        void transport.disconnected.then(
-          () => {
-            const current = this.connections.get(device.serial);
-            if (current?.adb === adb) {
-              this.connections.delete(device.serial);
+        const backoffs = [0, 250, 500];
+        let lastErr: unknown;
+
+        for (let attempt = 0; attempt < backoffs.length; attempt++) {
+          if (backoffs[attempt] > 0) {
+            await sleep(backoffs[attempt]);
+          }
+          if (device.raw.raw.opened) {
+            await device.raw.raw.close().catch(() => {});
+            await sleep(150);
+          }
+
+          let connection: Awaited<ReturnType<AdbDaemonWebUsbDevice['connect']>> | null = null;
+          try {
+            connection = await device.raw.connect();
+            const transport = await AdbDaemonTransport.authenticate({
+              serial: device.serial,
+              connection,
+              credentialStore: this.credentialStore
+            });
+            const adb = new Adb(transport);
+            void transport.disconnected.then(
+              () => {
+                const current = this.connections.get(device.serial);
+                if (current?.adb === adb) {
+                  this.connections.delete(device.serial);
+                }
+              },
+              () => {
+                const current = this.connections.get(device.serial);
+                if (current?.adb === adb) {
+                  this.connections.delete(device.serial);
+                }
+              }
+            );
+            return adb;
+          } catch (err) {
+            lastErr = err;
+            if (connection) {
+              await connection.writable.close().catch(() => {});
             }
-          },
-          () => {
-            const current = this.connections.get(device.serial);
-            if (current?.adb === adb) {
-              this.connections.delete(device.serial);
+            if (device.raw.raw.opened) {
+              await device.raw.raw.close().catch(() => {});
+            }
+            if (!isTransientBusyError(err) || attempt === backoffs.length - 1) {
+              throw err;
             }
           }
-        );
-        return adb;
+        }
+        throw lastErr;
       })();
       this.pendingConnects.set(device.serial, pending);
     }
@@ -179,13 +220,23 @@ export class WebUsbAdbClient {
   }
 
   private async closeConnectionEntry(entry: SharedConnection): Promise<void> {
-    try {
-      await entry.adb.close();
-    } catch {
-      // Ignore close errors
-    }
+    await withTimeout(entry.adb.close(), 1000).catch(() => {});
     if (entry.device.raw.raw.opened) {
       await entry.device.raw.raw.close().catch(() => {});
+    }
+  }
+
+  private async closeOrphanedUsbDevices(serial?: string): Promise<void> {
+    if (!this.manager) return;
+    try {
+      const devices = await this.manager.getDevices();
+      await Promise.all(
+        devices
+          .filter((dev) => (!serial || serial === '*' || dev.serial === serial) && dev.raw.opened)
+          .map((dev) => dev.raw.close().catch(() => {}))
+      );
+    } catch {
+      // Ignore enumeration errors
     }
   }
 
@@ -201,15 +252,37 @@ export class WebUsbAdbClient {
 
   async forceRelease(serial: string): Promise<void> {
     const entry = this.connections.get(serial);
-    if (!entry) return;
-    this.connections.delete(serial);
-    await this.closeConnectionEntry(entry);
+    if (entry) {
+      this.connections.delete(serial);
+      await this.closeConnectionEntry(entry);
+    }
+    await this.closeOrphanedUsbDevices(serial);
   }
 
   async forceReleaseAll(): Promise<void> {
     const entries = Array.from(this.connections.values());
     this.connections.clear();
     await Promise.all(entries.map((entry) => this.closeConnectionEntry(entry)));
+    await this.closeOrphanedUsbDevices('*');
+  }
+
+  async clearSavedDevices(): Promise<number> {
+    await this.forceReleaseAll();
+    if (!this.manager) return 0;
+
+    const devices = await this.manager.getDevices();
+    let forgotten = 0;
+    for (const dev of devices) {
+      if (dev.raw.opened) {
+        await dev.raw.close().catch(() => {});
+      }
+      const rawUsb = dev.raw as typeof dev.raw & { forget?: () => Promise<void> };
+      if (typeof rawUsb.forget === 'function') {
+        await rawUsb.forget().catch(() => {});
+      }
+      forgotten += 1;
+    }
+    return forgotten;
   }
 
   async startLogcat(

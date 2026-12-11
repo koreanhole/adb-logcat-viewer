@@ -69,4 +69,29 @@ describe('WebUsbAdbClient forceRelease', () => {
     expect(adbClose).toHaveBeenCalledTimes(1);
     expect(usbClose).toHaveBeenCalledTimes(1);
   });
+
+  it('closes and forgets saved USB devices on clearSavedDevices', async () => {
+    const client = new WebUsbAdbClient();
+    const raw1 = {
+      opened: true,
+      close: vi.fn(async () => {
+        raw1.opened = false;
+      }),
+      forget: vi.fn().mockResolvedValue(undefined)
+    };
+    const forget2 = vi.fn().mockResolvedValue(undefined);
+
+    (client as unknown as { manager: unknown }).manager = {
+      getDevices: vi.fn().mockResolvedValue([
+        { serial: 'S1', raw: raw1 },
+        { serial: 'S2', raw: { opened: false, close: vi.fn(), forget: forget2 } }
+      ])
+    };
+
+    const count = await client.clearSavedDevices();
+    expect(count).toBe(2);
+    expect(raw1.close).toHaveBeenCalledTimes(1);
+    expect(raw1.forget).toHaveBeenCalledTimes(1);
+    expect(forget2).toHaveBeenCalledTimes(1);
+  });
 });

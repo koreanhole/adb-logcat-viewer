@@ -76,7 +76,8 @@ describe('SessionTakeover', () => {
 
     const tookOver = await tab2.requestTakeover('ABC123', {
       probeMs: 80,
-      yieldTimeoutMs: 500
+      yieldTimeoutMs: 500,
+      settleMs: 10
     });
 
     expect(tookOver).toBe(true);
@@ -85,5 +86,43 @@ describe('SessionTakeover', () => {
 
     tab1.dispose();
     tab2.dispose();
+  });
+
+  it('uses chrome.tabs messaging when extension runtime is available', async () => {
+    const listeners: Array<
+      (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => boolean | void
+    > = [];
+    const onYield = vi.fn().mockResolvedValue(undefined);
+
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        getURL: (p: string) => `chrome-extension://ext/${p}`,
+        onMessage: {
+          addListener: (fn: (typeof listeners)[number]) => listeners.push(fn),
+          removeListener: vi.fn()
+        }
+      },
+      tabs: {
+        getCurrent: vi.fn().mockResolvedValue({ id: 2 }),
+        query: vi.fn().mockResolvedValue([{ id: 1 }, { id: 2 }]),
+        sendMessage: vi.fn((_tabId: number, msg: unknown, cb: (r: unknown) => void) => {
+          listeners[0](msg, {}, cb);
+        })
+      }
+    };
+
+    try {
+      const takeover = new SessionTakeover({
+        hasActiveSession: (serial) => serial === 'USB1',
+        onYield
+      });
+
+      const tookOver = await takeover.requestTakeover('USB1', { settleMs: 0 });
+      expect(tookOver).toBe(true);
+      expect(onYield).toHaveBeenCalledWith('USB1');
+      takeover.dispose();
+    } finally {
+      delete (globalThis as unknown as { chrome?: unknown }).chrome;
+    }
   });
 });

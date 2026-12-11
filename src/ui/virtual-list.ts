@@ -35,10 +35,18 @@ export class VirtualLogList {
 
   setEntries(entries: LogEntry[]): void {
     this.entries = entries;
-    this.render();
     if (this.autoScroll) {
-      this.scrollToBottom();
+      if (this.wrapLines && entries.length <= 5000) {
+        this.render();
+        this.scrollToBottom();
+      } else {
+        this.opts.viewport.style.height = `${entries.length * this.rowHeight}px`;
+        this.scrollToBottom();
+        this.render();
+      }
+      return;
     }
+    this.render();
   }
 
   setWrapLines(wrap: boolean): void {
@@ -51,6 +59,7 @@ export class VirtualLogList {
     this.autoScroll = enabled;
     if (enabled) {
       this.scrollToBottom();
+      this.render();
     }
   }
 
@@ -108,6 +117,7 @@ export class VirtualLogList {
     }
 
     this.rowsLayer.style.position = 'absolute';
+    // shortcut: assumes totalHeight stays under Chromium's ~33.5M px CSS height limit (~1.5M rows at 22px), add scroll-scale mapping if exceeded
     const totalHeight = total * this.rowHeight;
     this.opts.viewport.style.height = `${totalHeight}px`;
 

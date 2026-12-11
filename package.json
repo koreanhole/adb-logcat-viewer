@@ -1,6 +1,6 @@
 {
   "name": "adb-logcat-viewer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Chrome Extension for real-time ADB logcat streaming and saved log file inspection",

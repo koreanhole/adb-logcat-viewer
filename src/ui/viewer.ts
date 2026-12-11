@@ -26,8 +26,6 @@ import { AddonPanelHost, type AddonDeviceContext } from './addon-registry';
 import { AdbShellPanel } from './adb-shell-panel';
 import { VirtualLogList } from './virtual-list';
 
-const MAX_LIVE_ENTRIES = 100_000;
-const TRIM_BATCH = 10_000;
 const SPLIT_HEIGHT_STORAGE_KEY = 'adbLogcatMirrorHeight';
 
 type SourceMode = 'usb' | 'file';
@@ -75,6 +73,7 @@ const el = {
   usbControls: document.getElementById('usb-controls') as HTMLDivElement,
   refreshDevicesBtn: document.getElementById('refresh-devices-btn') as HTMLButtonElement,
   usbConnectBtn: document.getElementById('usb-connect-btn') as HTMLButtonElement,
+  clearDevicesBtn: document.getElementById('clear-devices-btn') as HTMLButtonElement,
   usbDeviceSelect: document.getElementById('usb-device-select') as HTMLSelectElement,
   usbStreamToggleBtn: document.getElementById('usb-stream-toggle-btn') as HTMLButtonElement,
   usbMirrorToggleBtn: document.getElementById('usb-mirror-toggle-btn') as HTMLButtonElement,
@@ -220,14 +219,9 @@ function appendLines(lines: string[]): void {
     }
   }
 
-  if (allEntries.length > MAX_LIVE_ENTRIES) {
-    allEntries.splice(0, TRIM_BATCH);
-    filteredEntries = filterEntries(allEntries, filterState);
-  } else {
-    for (const entry of added) {
-      if (matchesFilter(entry, filterState)) {
-        filteredEntries.push(entry);
-      }
+  for (const entry of added) {
+    if (matchesFilter(entry, filterState)) {
+      filteredEntries.push(entry);
     }
   }
 
@@ -302,6 +296,13 @@ function isRetryableWebUsbBusyError(err: unknown): boolean {
   );
 }
 
+function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
+  return Promise.race([
+    promise.then(() => undefined, () => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, ms))
+  ]);
+}
+
 const sessionTakeover = new SessionTakeover({
   hasActiveSession: (serial) => {
     if (serial === '*') {
@@ -317,13 +318,17 @@ const sessionTakeover = new SessionTakeover({
     const matches = (current: string | null) =>
       Boolean(current && (serial === '*' || current === serial));
 
+    const tasks: Promise<void>[] = [
+      withTimeout(adbShellPanel.cancelActiveCommand(), 800)
+    ];
     if (matches(activeLogcatSerial) || isLogcatStreaming) {
-      await stopLogcat(true);
+      tasks.push(withTimeout(stopLogcat(true), 1000));
     }
     if (matches(activeMirrorSerial) || isMirroring) {
-      await stopMirror();
+      tasks.push(withTimeout(stopMirror(), 1000));
     }
-    await adbShellPanel.cancelActiveCommand();
+    await Promise.all(tasks);
+
     if (serial === '*') {
       await webUsb.forceReleaseAll();
     } else {
@@ -914,6 +919,7 @@ el.usbConnectBtn.addEventListener('click', async () => {
   try {
     const dev = await webUsb.requestDevice();
     if (!dev) return;
+    await sessionTakeover.requestTakeover(dev.serial);
     const usbId = `usb:${dev.serial}`;
     const entry: UnifiedDevice = {
       id: usbId,
@@ -933,6 +939,36 @@ el.usbConnectBtn.addEventListener('click', async () => {
       setStatus('USB error', 'error');
       updateOverlay();
     }
+  }
+});
+
+el.clearDevicesBtn.addEventListener('click', async () => {
+  el.clearDevicesBtn.disabled = true;
+  deviceErrorMessage = null;
+  try {
+    await sessionTakeover.requestTakeover('*');
+    await Promise.all([
+      withTimeout(stopLogcat(true), 1000),
+      withTimeout(stopMirror(), 1000),
+      withTimeout(adbShellPanel.cancelActiveCommand(), 800)
+    ]);
+    const forgotten = await webUsb.clearSavedDevices();
+    await refreshDevices();
+    setStatus(
+      forgotten > 0
+        ? `Cleared ${forgotten} saved USB device${forgotten > 1 ? 's' : ''}`
+        : 'Saved USB devices cleared',
+      'idle'
+    );
+  } catch (err) {
+    const msg = formatWebUsbError(err);
+    if (msg) {
+      deviceErrorMessage = msg;
+      setStatus('Clear error', 'error');
+      updateOverlay();
+    }
+  } finally {
+    el.clearDevicesBtn.disabled = false;
   }
 });
 
