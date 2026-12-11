@@ -3,7 +3,8 @@
 Manifest V3 Chrome Extension for viewing real-time `adb logcat` streams directly over **WebUSB** and inspecting saved `.log`/`.txt` files — completely standalone with zero local server setup.
 
 ## Features
-- **Live USB (WebUSB)**: Install the extension, click **Connect USB**, and stream live `logcat` directly from USB-connected Android devices via Chrome WebUSB (`navigator.usb`).
+- **Live USB Logcat & Screen Mirroring (WebUSB + Scrcpy)**: Install the extension, click **Connect USB**, and stream both live `logcat` and real-time Android screen mirroring (`scrcpy`) with touch, scroll, and hardware navigation buttons (`Back`, `Home`, `Recents`, `Power`, `Vol +`, `Vol -`).
+- **Resizable Split Workspace (ChatGPT Dark Theme)**: Top pane for screen mirroring & device controls, bottom pane for logcat filtering & inspection, separated by a draggable resize handle.
 - **Saved Log File Viewer**: Open `.log`/`.txt` files via file picker or drag-and-drop.
 - **Level, Tag, and Message Filtering**:
   - Toggle log levels `V`, `D`, `I`, `W`, `E`, `F`.

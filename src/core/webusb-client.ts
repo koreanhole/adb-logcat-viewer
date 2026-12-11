@@ -74,11 +74,16 @@ function toDeviceInfo(dev: AdbDaemonWebUsbDevice): WebUsbDeviceInfo {
   };
 }
 
+interface SharedConnection {
+  adb: Adb;
+  refCount: number;
+}
+
 export class WebUsbAdbClient {
   private readonly manager = AdbDaemonWebUsbDeviceManager.BROWSER;
   private readonly credentialStore = new AdbWebCredentialStore('ADB Logcat Viewer');
-  private activeAdb: Adb | null = null;
-  private activeSerial: string | null = null;
+  private readonly connections = new Map<string, SharedConnection>();
+  private readonly pendingConnects = new Map<string, Promise<Adb>>();
 
   isSupported(): boolean {
     return Boolean(this.manager);
@@ -98,12 +103,61 @@ export class WebUsbAdbClient {
     return dev ? toDeviceInfo(dev) : null;
   }
 
+  async acquireAdb(device: WebUsbDeviceInfo, onAuthPrompt?: () => void): Promise<Adb> {
+    const existing = this.connections.get(device.serial);
+    if (existing) {
+      existing.refCount += 1;
+      return existing.adb;
+    }
+
+    let pending = this.pendingConnects.get(device.serial);
+    if (!pending) {
+      pending = (async () => {
+        onAuthPrompt?.();
+        const connection = await device.raw.connect();
+        const transport = await AdbDaemonTransport.authenticate({
+          serial: device.serial,
+          connection,
+          credentialStore: this.credentialStore
+        });
+        return new Adb(transport);
+      })();
+      this.pendingConnects.set(device.serial, pending);
+    }
+
+    try {
+      const adb = await pending;
+      const entry = this.connections.get(device.serial);
+      if (entry) {
+        entry.refCount += 1;
+      } else {
+        this.connections.set(device.serial, { adb, refCount: 1 });
+      }
+      return adb;
+    } finally {
+      this.pendingConnects.delete(device.serial);
+    }
+  }
+
+  async releaseAdb(serial: string): Promise<void> {
+    const entry = this.connections.get(serial);
+    if (!entry) return;
+    entry.refCount -= 1;
+    if (entry.refCount <= 0) {
+      this.connections.delete(serial);
+      try {
+        await entry.adb.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+
   async startLogcat(
     device: WebUsbDeviceInfo,
     handlers: WebUsbStreamHandlers
   ): Promise<() => Promise<void>> {
     let closed = false;
-    let adb: Adb | null = null;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     let batch: string[] = [];
 
@@ -124,19 +178,7 @@ export class WebUsbAdbClient {
       }
     };
 
-    handlers.onAuthPrompt?.();
-
-    const connection = await device.raw.connect();
-    const transport = await AdbDaemonTransport.authenticate({
-      serial: device.serial,
-      connection,
-      credentialStore: this.credentialStore
-    });
-
-    adb = new Adb(transport);
-    this.activeAdb = adb;
-    this.activeSerial = device.serial;
-
+    const adb = await this.acquireAdb(device, handlers.onAuthPrompt);
     const proc = await adb.subprocess.noneProtocol.spawn(['logcat', '-v', 'threadtime']);
     handlers.onOpen?.();
 
@@ -201,35 +243,16 @@ export class WebUsbAdbClient {
       } catch {
         // Ignore kill errors on shutdown
       }
-      try {
-        await adb?.close();
-      } catch {
-        // Ignore close errors
-      }
-      if (this.activeAdb === adb) {
-        this.activeAdb = null;
-        this.activeSerial = null;
-      }
+      await this.releaseAdb(device.serial);
     };
   }
 
   async clearLogcat(device: WebUsbDeviceInfo): Promise<void> {
-    if (this.activeAdb && this.activeSerial === device.serial) {
-      await this.activeAdb.subprocess.noneProtocol.spawnWaitText(['logcat', '-c']);
-      return;
-    }
-
-    const connection = await device.raw.connect();
-    const transport = await AdbDaemonTransport.authenticate({
-      serial: device.serial,
-      connection,
-      credentialStore: this.credentialStore
-    });
-    const adb = new Adb(transport);
+    const adb = await this.acquireAdb(device);
     try {
       await adb.subprocess.noneProtocol.spawnWaitText(['logcat', '-c']);
     } finally {
-      await adb.close();
+      await this.releaseAdb(device.serial);
     }
   }
 }

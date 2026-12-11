@@ -1,6 +1,13 @@
 import { filterEntries, matchesFilter } from '../core/filter';
 import { parseLogLine, parseLogText } from '../core/parser';
 import {
+  AndroidKeyCode,
+  AndroidMotionEventAction,
+  ScrcpyMirrorSession,
+  clampSplitHeight,
+  mapPointerToDevice
+} from '../core/scrcpy-client';
+import {
   ALL_LOG_LEVELS,
   type FilterState,
   type LogEntry,
@@ -16,6 +23,7 @@ import { VirtualLogList } from './virtual-list';
 
 const MAX_LIVE_ENTRIES = 100_000;
 const TRIM_BATCH = 10_000;
+const SPLIT_HEIGHT_STORAGE_KEY = 'adbLogcatMirrorHeight';
 
 type SourceMode = 'usb' | 'file';
 
@@ -27,6 +35,9 @@ let filteredEntries: LogEntry[] = [];
 let nextId = 1;
 let stopUsbStream: (() => Promise<void>) | null = null;
 let isUsbStreaming = false;
+let mirrorSession: ScrcpyMirrorSession | null = null;
+let mirrorDeviceSerial: string | null = null;
+let isMirroring = false;
 let usbDevices: WebUsbDeviceInfo[] = [];
 let usbErrorMessage: string | null = null;
 let selectedEntry: LogEntry | null = null;
@@ -47,6 +58,7 @@ const el = {
   usbConnectBtn: document.getElementById('usb-connect-btn') as HTMLButtonElement,
   usbDeviceSelect: document.getElementById('usb-device-select') as HTMLSelectElement,
   usbStreamToggleBtn: document.getElementById('usb-stream-toggle-btn') as HTMLButtonElement,
+  usbMirrorToggleBtn: document.getElementById('usb-mirror-toggle-btn') as HTMLButtonElement,
   usbClearDeviceBtn: document.getElementById('usb-clear-device-btn') as HTMLButtonElement,
   fileControls: document.getElementById('file-controls') as HTMLDivElement,
   fileInput: document.getElementById('file-input') as HTMLInputElement,
@@ -58,6 +70,18 @@ const el = {
   autoScrollToggleBtn: document.getElementById('autoscroll-toggle-btn') as HTMLButtonElement,
   statusPill: document.getElementById('status-pill') as HTMLSpanElement,
   countLabel: document.getElementById('count-label') as HTMLSpanElement,
+  splitWorkspace: document.getElementById('split-workspace') as HTMLDivElement,
+  mirrorPane: document.getElementById('mirror-pane') as HTMLElement,
+  mirrorStage: document.getElementById('mirror-stage') as HTMLDivElement,
+  mirrorEmpty: document.getElementById('mirror-empty') as HTMLDivElement,
+  mirrorRes: document.getElementById('mirror-res') as HTMLSpanElement,
+  paneResizer: document.getElementById('pane-resizer') as HTMLDivElement,
+  navBackBtn: document.getElementById('nav-back-btn') as HTMLButtonElement,
+  navHomeBtn: document.getElementById('nav-home-btn') as HTMLButtonElement,
+  navRecentsBtn: document.getElementById('nav-recents-btn') as HTMLButtonElement,
+  navPowerBtn: document.getElementById('nav-power-btn') as HTMLButtonElement,
+  navVolUpBtn: document.getElementById('nav-volup-btn') as HTMLButtonElement,
+  navVolDownBtn: document.getElementById('nav-voldown-btn') as HTMLButtonElement,
   levelButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('.level-btn')),
   tagFilterInput: document.getElementById('tag-filter-input') as HTMLInputElement,
   tagOpOr: document.getElementById('tag-op-or') as HTMLButtonElement,
@@ -103,6 +127,15 @@ function updateCounts(): void {
   el.countLabel.textContent = `${filteredEntries.length} / ${allEntries.length}`;
 }
 
+function setNavButtonsEnabled(enabled: boolean): void {
+  el.navBackBtn.disabled = !enabled;
+  el.navHomeBtn.disabled = !enabled;
+  el.navRecentsBtn.disabled = !enabled;
+  el.navPowerBtn.disabled = !enabled;
+  el.navVolUpBtn.disabled = !enabled;
+  el.navVolDownBtn.disabled = !enabled;
+}
+
 function updateOverlay(): void {
   if (mode === 'usb' && usbErrorMessage) {
     el.stateOverlay.classList.remove('hidden');
@@ -124,7 +157,7 @@ function updateOverlay(): void {
           'Connected over USB. If prompted on your Android screen, approve USB debugging.';
       } else if (usbDevices.length > 0) {
         el.stateTitle.textContent = 'USB device paired';
-        el.stateBody.textContent = 'Click Start to stream real-time logs over USB.';
+        el.stateBody.textContent = 'Click Start Logcat or Start Mirror in the toolbar.';
       } else {
         el.stateTitle.textContent = 'Connect an Android device via USB';
         el.stateBody.textContent =
@@ -218,6 +251,7 @@ function renderUsbDevices(preferredSerial?: string): void {
     opt.textContent = 'No USB device paired';
     el.usbDeviceSelect.appendChild(opt);
     el.usbStreamToggleBtn.disabled = true;
+    el.usbMirrorToggleBtn.disabled = true;
     el.usbClearDeviceBtn.disabled = true;
     return;
   }
@@ -235,6 +269,7 @@ function renderUsbDevices(preferredSerial?: string): void {
     el.usbDeviceSelect.value = usbDevices[0].serial;
   }
   el.usbStreamToggleBtn.disabled = false;
+  el.usbMirrorToggleBtn.disabled = false;
   el.usbClearDeviceBtn.disabled = false;
 }
 
@@ -264,9 +299,9 @@ async function stopUsbLiveStream(): Promise<void> {
     await fn();
   }
   isUsbStreaming = false;
-  el.usbStreamToggleBtn.textContent = 'Start';
+  el.usbStreamToggleBtn.textContent = 'Start Logcat';
   el.usbStreamToggleBtn.classList.remove('btn-primary');
-  if (!usbErrorMessage) {
+  if (!usbErrorMessage && !isMirroring) {
     setStatus('Stopped', 'idle');
   }
   updateOverlay();
@@ -283,7 +318,7 @@ async function startUsbLiveStream(): Promise<void> {
   await stopUsbLiveStream();
   usbErrorMessage = null;
   isUsbStreaming = true;
-  el.usbStreamToggleBtn.textContent = 'Stop';
+  el.usbStreamToggleBtn.textContent = 'Stop Logcat';
   el.usbStreamToggleBtn.classList.add('btn-primary');
   setStatus('Authorizing USB...', 'idle');
   updateOverlay();
@@ -323,6 +358,139 @@ async function startUsbLiveStream(): Promise<void> {
   }
 }
 
+async function stopMirror(): Promise<void> {
+  const session = mirrorSession;
+  const serial = mirrorDeviceSerial;
+  mirrorSession = null;
+  mirrorDeviceSerial = null;
+  isMirroring = false;
+  el.usbMirrorToggleBtn.textContent = 'Start Mirror';
+  el.usbMirrorToggleBtn.classList.remove('active');
+  setNavButtonsEnabled(false);
+  el.mirrorRes.textContent = 'Idle';
+  el.mirrorEmpty.classList.remove('hidden');
+
+  if (session) {
+    await session.stop();
+  }
+  if (serial) {
+    await webUsb.releaseAdb(serial);
+  }
+}
+
+function attachMirrorInput(canvas: HTMLCanvasElement, session: ScrcpyMirrorSession): void {
+  let pointerDown = false;
+
+  const sendPointer = (action: AndroidMotionEventAction, event: PointerEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    const { pointerX, pointerY } = mapPointerToDevice(
+      event.clientX,
+      event.clientY,
+      rect,
+      session.videoWidth,
+      session.videoHeight
+    );
+    void session.sendTouch(action, pointerX, pointerY);
+  };
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    pointerDown = true;
+    canvas.setPointerCapture(event.pointerId);
+    sendPointer(AndroidMotionEventAction.Down, event);
+  });
+
+  canvas.addEventListener('pointermove', (event) => {
+    if (!pointerDown) return;
+    sendPointer(AndroidMotionEventAction.Move, event);
+  });
+
+  canvas.addEventListener('pointerup', (event) => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    sendPointer(AndroidMotionEventAction.Up, event);
+  });
+
+  canvas.addEventListener('pointercancel', (event) => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    sendPointer(AndroidMotionEventAction.Cancel, event);
+  });
+
+  canvas.addEventListener(
+    'wheel',
+    (event) => {
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const { pointerX, pointerY } = mapPointerToDevice(
+        event.clientX,
+        event.clientY,
+        rect,
+        session.videoWidth,
+        session.videoHeight
+      );
+      void session.sendScroll(pointerX, pointerY, event.deltaX, event.deltaY);
+    },
+    { passive: false }
+  );
+}
+
+async function startMirror(): Promise<void> {
+  const serial = el.usbDeviceSelect.value;
+  const device = usbDevices.find((d) => d.serial === serial);
+  if (!device) {
+    setStatus('No USB device selected', 'error');
+    return;
+  }
+
+  await stopMirror();
+  usbErrorMessage = null;
+  isMirroring = true;
+  el.usbMirrorToggleBtn.textContent = 'Stop Mirror';
+  el.usbMirrorToggleBtn.classList.add('active');
+  el.mirrorRes.textContent = 'Starting...';
+  el.mirrorEmpty.classList.add('hidden');
+
+  try {
+    const adb = await webUsb.acquireAdb(device, () => {
+      setStatus('Check USB prompt on device...', 'idle');
+    });
+    mirrorDeviceSerial = device.serial;
+
+    const session = new ScrcpyMirrorSession();
+    mirrorSession = session;
+
+    const canvas = await session.start(adb, {
+      stageEl: el.mirrorStage,
+      onVideoSize: (w, h) => {
+        el.mirrorRes.textContent = `${w} x ${h}`;
+      },
+      onError: (msg) => {
+        el.mirrorRes.textContent = 'Error';
+        usbErrorMessage = msg;
+        updateOverlay();
+      },
+      onExit: () => {
+        if (isMirroring) {
+          void stopMirror();
+        }
+      }
+    });
+
+    attachMirrorInput(canvas, session);
+    setNavButtonsEnabled(true);
+    setStatus(`Live: ${device.serial}`, 'live');
+  } catch (err) {
+    const msg = formatWebUsbError(err);
+    usbErrorMessage = msg || null;
+    if (msg) {
+      setStatus('Mirror error', 'error');
+    }
+    await stopMirror();
+    updateOverlay();
+  }
+}
+
 function setMode(nextMode: SourceMode): void {
   if (mode === nextMode) return;
   mode = nextMode;
@@ -334,9 +502,12 @@ function setMode(nextMode: SourceMode): void {
 
   el.usbControls.classList.toggle('hidden', mode !== 'usb');
   el.fileControls.classList.toggle('hidden', mode !== 'file');
+  el.mirrorPane.classList.toggle('hidden', mode !== 'usb');
+  el.paneResizer.classList.toggle('hidden', mode !== 'usb');
 
-  if (mode !== 'usb' && isUsbStreaming) {
-    void stopUsbLiveStream();
+  if (mode !== 'usb') {
+    if (isUsbStreaming) void stopUsbLiveStream();
+    if (isMirroring) void stopMirror();
   }
 
   usbErrorMessage = null;
@@ -389,6 +560,62 @@ function exportFilteredLogs(): void {
   URL.revokeObjectURL(url);
 }
 
+// Split pane resizer (mouse drag + keyboard ArrowUp/ArrowDown + localStorage persistence)
+function applyMirrorPaneHeight(desiredHeight: number): void {
+  const totalHeight = el.splitWorkspace.clientHeight || window.innerHeight - 48;
+  const clamped = clampSplitHeight(desiredHeight, totalHeight);
+  el.mirrorPane.style.height = `${clamped}px`;
+  try {
+    localStorage.setItem(SPLIT_HEIGHT_STORAGE_KEY, String(clamped));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+try {
+  const saved = Number(localStorage.getItem(SPLIT_HEIGHT_STORAGE_KEY));
+  if (Number.isFinite(saved) && saved >= 140) {
+    el.mirrorPane.style.height = `${saved}px`;
+  }
+} catch {
+  // Ignore storage errors
+}
+
+el.paneResizer.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  const startY = event.clientY;
+  const startHeight = el.mirrorPane.getBoundingClientRect().height;
+  el.paneResizer.classList.add('dragging');
+  el.paneResizer.setPointerCapture(event.pointerId);
+
+  const onMove = (moveEvent: PointerEvent) => {
+    const delta = moveEvent.clientY - startY;
+    applyMirrorPaneHeight(startHeight + delta);
+  };
+
+  const onUp = () => {
+    el.paneResizer.classList.remove('dragging');
+    el.paneResizer.removeEventListener('pointermove', onMove);
+    el.paneResizer.removeEventListener('pointerup', onUp);
+    el.paneResizer.removeEventListener('pointercancel', onUp);
+  };
+
+  el.paneResizer.addEventListener('pointermove', onMove);
+  el.paneResizer.addEventListener('pointerup', onUp);
+  el.paneResizer.addEventListener('pointercancel', onUp);
+});
+
+el.paneResizer.addEventListener('keydown', (event) => {
+  const current = el.mirrorPane.getBoundingClientRect().height;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    applyMirrorPaneHeight(current + 24);
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    applyMirrorPaneHeight(current - 24);
+  }
+});
+
 // Mode tab bindings
 el.modeUsbBtn.addEventListener('click', () => setMode('usb'));
 el.modeFileBtn.addEventListener('click', () => setMode('file'));
@@ -419,6 +646,14 @@ el.usbStreamToggleBtn.addEventListener('click', () => {
   }
 });
 
+el.usbMirrorToggleBtn.addEventListener('click', () => {
+  if (isMirroring) {
+    void stopMirror();
+  } else {
+    void startMirror();
+  }
+});
+
 el.usbClearDeviceBtn.addEventListener('click', async () => {
   const serial = el.usbDeviceSelect.value;
   const device = usbDevices.find((d) => d.serial === serial);
@@ -438,6 +673,14 @@ el.usbClearDeviceBtn.addEventListener('click', async () => {
     }
   }
 });
+
+// Hardware navigation buttons
+el.navBackBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.AndroidBack));
+el.navHomeBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.AndroidHome));
+el.navRecentsBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.AndroidAppSwitch));
+el.navPowerBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.Power));
+el.navVolUpBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.VolumeUp));
+el.navVolDownBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.VolumeDown));
 
 // Shared controls
 el.clearViewBtn.addEventListener('click', () => {

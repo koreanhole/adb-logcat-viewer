@@ -9,8 +9,15 @@ const iconsDir = resolve(distDir, 'icons');
 
 mkdirSync(distDir, { recursive: true });
 mkdirSync(iconsDir, { recursive: true });
+mkdirSync(resolve(distDir, 'assets'), { recursive: true });
 
 cpSync(resolve(publicDir, 'manifest.json'), resolve(distDir, 'manifest.json'));
+
+const scrcpyServerBin = resolve(root, 'node_modules/@yume-chan/fetch-scrcpy-server/server.bin');
+if (!existsSync(scrcpyServerBin)) {
+  throw new Error('Missing scrcpy-server binary. Run "npx fetch-scrcpy-server 3.3.3" first.');
+}
+cpSync(scrcpyServerBin, resolve(distDir, 'assets/scrcpy-server.bin'));
 
 function crc32(buf) {
   let c = 0xffffffff;
