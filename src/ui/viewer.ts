@@ -9,23 +9,33 @@ import {
   type LogLevel,
   type LogicalOperator
 } from '../core/types';
+import {
+  WebUsbAdbClient,
+  formatWebUsbError,
+  type WebUsbDeviceInfo
+} from '../core/webusb-client';
 import { VirtualLogList } from './virtual-list';
 
 const MAX_LIVE_ENTRIES = 100_000;
 const TRIM_BATCH = 10_000;
 
-type SourceMode = 'live' | 'file';
+type SourceMode = 'usb' | 'live' | 'file';
 
 const bridge = new BridgeClient();
+const webUsb = new WebUsbAdbClient();
 
-let mode: SourceMode = 'live';
+let mode: SourceMode = 'usb';
 let allEntries: LogEntry[] = [];
 let filteredEntries: LogEntry[] = [];
 let nextId = 1;
-let stopStream: (() => void) | null = null;
-let isStreaming = false;
+let stopBridgeStream: (() => void) | null = null;
+let stopUsbStream: (() => Promise<void>) | null = null;
+let isBridgeStreaming = false;
+let isUsbStreaming = false;
 let bridgeOnline = false;
-let devices: AdbDevice[] = [];
+let bridgeDevices: AdbDevice[] = [];
+let usbDevices: WebUsbDeviceInfo[] = [];
+let usbErrorMessage: string | null = null;
 let selectedEntry: LogEntry | null = null;
 
 const filterState: FilterState = {
@@ -38,8 +48,14 @@ const filterState: FilterState = {
 };
 
 const el = {
+  modeUsbBtn: document.getElementById('mode-usb-btn') as HTMLButtonElement,
   modeLiveBtn: document.getElementById('mode-live-btn') as HTMLButtonElement,
   modeFileBtn: document.getElementById('mode-file-btn') as HTMLButtonElement,
+  usbControls: document.getElementById('usb-controls') as HTMLDivElement,
+  usbConnectBtn: document.getElementById('usb-connect-btn') as HTMLButtonElement,
+  usbDeviceSelect: document.getElementById('usb-device-select') as HTMLSelectElement,
+  usbStreamToggleBtn: document.getElementById('usb-stream-toggle-btn') as HTMLButtonElement,
+  usbClearDeviceBtn: document.getElementById('usb-clear-device-btn') as HTMLButtonElement,
   liveControls: document.getElementById('live-controls') as HTMLDivElement,
   fileControls: document.getElementById('file-controls') as HTMLDivElement,
   deviceSelect: document.getElementById('device-select') as HTMLSelectElement,
@@ -70,6 +86,8 @@ const el = {
   stateTitle: document.getElementById('state-title') as HTMLHeadingElement,
   stateBody: document.getElementById('state-body') as HTMLParagraphElement,
   stateActions: document.getElementById('state-actions') as HTMLDivElement,
+  usbErrorActions: document.getElementById('usb-error-actions') as HTMLDivElement,
+  switchBridgeBtn: document.getElementById('switch-bridge-btn') as HTMLButtonElement,
   bridgeCmd: document.getElementById('bridge-cmd') as HTMLElement,
   copyCmdBtn: document.getElementById('copy-cmd-btn') as HTMLButtonElement,
   retryBridgeBtn: document.getElementById('retry-bridge-btn') as HTMLButtonElement,
@@ -105,28 +123,55 @@ function updateCounts(): void {
 }
 
 function updateOverlay(): void {
+  el.stateActions.classList.add('hidden');
+  el.usbErrorActions.classList.add('hidden');
+
+  if (mode === 'usb' && usbErrorMessage) {
+    el.stateOverlay.classList.remove('hidden');
+    el.stateTitle.textContent = 'USB Direct connection error';
+    el.stateBody.textContent = usbErrorMessage;
+    el.usbErrorActions.classList.remove('hidden');
+    return;
+  }
+
   if (mode === 'live' && !bridgeOnline) {
     el.stateOverlay.classList.remove('hidden');
     el.stateTitle.textContent = 'Local ADB bridge is not running';
     el.stateBody.textContent =
-      'Start the local bridge in your terminal to stream live ADB devices from Chrome.';
+      'Start the local bridge in your terminal to stream Android Emulators or TCP devices.';
     el.stateActions.classList.remove('hidden');
     return;
   }
 
-  el.stateActions.classList.add('hidden');
-
   if (allEntries.length === 0) {
     el.stateOverlay.classList.remove('hidden');
-    if (mode === 'live') {
-      if (isStreaming) {
+    if (mode === 'usb') {
+      if (!webUsb.isSupported()) {
+        el.stateTitle.textContent = 'WebUSB is unavailable in this browser';
+        el.stateBody.textContent =
+          'Use Google Chrome on desktop for USB Direct, or switch to Local Bridge.';
+        el.usbErrorActions.classList.remove('hidden');
+      } else if (isUsbStreaming) {
+        el.stateTitle.textContent = 'Waiting for USB logcat output';
+        el.stateBody.textContent =
+          'Connected over USB. If prompted on your Android screen, approve USB debugging.';
+      } else if (usbDevices.length > 0) {
+        el.stateTitle.textContent = 'USB device paired';
+        el.stateBody.textContent = 'Click Start to stream real-time logs over USB.';
+      } else {
+        el.stateTitle.textContent = 'Connect an Android device via USB';
+        el.stateBody.textContent =
+          'Click Connect USB to stream live logcat directly in Chrome. No local server required. For Android Emulators, switch to Local Bridge.';
+      }
+    } else if (mode === 'live') {
+      if (isBridgeStreaming) {
         el.stateTitle.textContent = 'Waiting for logcat output';
         el.stateBody.textContent = 'Connected to device. New log lines will appear here.';
       } else {
         el.stateTitle.textContent =
-          devices.length > 0 ? 'Ready to stream logcat' : 'No ADB devices detected';
+          bridgeDevices.length > 0 ? 'Ready to stream logcat' : 'No ADB devices detected';
         el.stateBody.textContent =
-          devices.length > 0
+          bridgeDevices.length > 0
             ? 'Click Start to stream real-time logs from the selected device.'
             : 'Connect an Android device or start an emulator, then click Refresh.';
       }
@@ -210,12 +255,125 @@ function closeInspector(): void {
   el.inspector.classList.add('hidden');
 }
 
-function stopLiveStream(): void {
-  if (stopStream) {
-    stopStream();
-    stopStream = null;
+function renderUsbDevices(preferredSerial?: string): void {
+  el.usbDeviceSelect.replaceChildren();
+  if (usbDevices.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'No USB device paired';
+    el.usbDeviceSelect.appendChild(opt);
+    el.usbStreamToggleBtn.disabled = true;
+    el.usbClearDeviceBtn.disabled = true;
+    return;
   }
-  isStreaming = false;
+
+  for (const dev of usbDevices) {
+    const opt = document.createElement('option');
+    opt.value = dev.serial;
+    opt.textContent = dev.name;
+    el.usbDeviceSelect.appendChild(opt);
+  }
+
+  if (preferredSerial && usbDevices.some((d) => d.serial === preferredSerial)) {
+    el.usbDeviceSelect.value = preferredSerial;
+  } else {
+    el.usbDeviceSelect.value = usbDevices[0].serial;
+  }
+  el.usbStreamToggleBtn.disabled = false;
+  el.usbClearDeviceBtn.disabled = false;
+}
+
+async function refreshUsbDevices(preferredSerial?: string): Promise<void> {
+  if (!webUsb.isSupported()) {
+    el.usbConnectBtn.disabled = true;
+    renderUsbDevices();
+    setStatus('WebUSB unavailable', 'error');
+    updateOverlay();
+    return;
+  }
+
+  usbDevices = await webUsb.listAuthorizedDevices();
+  renderUsbDevices(preferredSerial);
+  if (usbDevices.length > 0) {
+    setStatus(`USB ready (${usbDevices.length})`, 'idle');
+  } else {
+    setStatus('USB ready (pair device)', 'idle');
+  }
+  updateOverlay();
+}
+
+async function stopUsbLiveStream(): Promise<void> {
+  if (stopUsbStream) {
+    const fn = stopUsbStream;
+    stopUsbStream = null;
+    await fn();
+  }
+  isUsbStreaming = false;
+  el.usbStreamToggleBtn.textContent = 'Start';
+  el.usbStreamToggleBtn.classList.remove('btn-primary');
+  if (!usbErrorMessage) {
+    setStatus('USB stopped', 'idle');
+  }
+  updateOverlay();
+}
+
+async function startUsbLiveStream(): Promise<void> {
+  const serial = el.usbDeviceSelect.value;
+  const device = usbDevices.find((d) => d.serial === serial);
+  if (!device) {
+    setStatus('No USB device selected', 'error');
+    return;
+  }
+
+  await stopUsbLiveStream();
+  usbErrorMessage = null;
+  isUsbStreaming = true;
+  el.usbStreamToggleBtn.textContent = 'Stop';
+  el.usbStreamToggleBtn.classList.add('btn-primary');
+  setStatus('Authorizing USB...', 'idle');
+  updateOverlay();
+
+  try {
+    stopUsbStream = await webUsb.startLogcat(device, {
+      onAuthPrompt: () => {
+        setStatus('Check USB prompt on device...', 'idle');
+      },
+      onOpen: () => {
+        setStatus(`USB Live: ${device.serial}`, 'live');
+        updateOverlay();
+      },
+      onLines: (lines) => {
+        appendLines(lines);
+      },
+      onError: (msg) => {
+        usbErrorMessage = msg;
+        setStatus('USB error', 'error');
+        void stopUsbLiveStream();
+      },
+      onExit: () => {
+        if (isUsbStreaming) {
+          void stopUsbLiveStream();
+        }
+      }
+    });
+  } catch (err) {
+    const msg = formatWebUsbError(err);
+    usbErrorMessage = msg || null;
+    if (msg) {
+      setStatus('USB error', 'error');
+    } else {
+      setStatus('USB cancelled', 'idle');
+    }
+    await stopUsbLiveStream();
+  }
+}
+
+function stopLiveStream(): void {
+  if (stopBridgeStream) {
+    stopBridgeStream();
+    stopBridgeStream = null;
+  }
+  isBridgeStreaming = false;
   el.streamToggleBtn.textContent = 'Start';
   el.streamToggleBtn.classList.add('btn-primary');
   if (bridgeOnline) {
@@ -231,13 +389,13 @@ function startLiveStream(): void {
     return;
   }
   stopLiveStream();
-  isStreaming = true;
+  isBridgeStreaming = true;
   el.streamToggleBtn.textContent = 'Stop';
   el.streamToggleBtn.classList.remove('btn-primary');
   setStatus('Connecting...', 'idle');
   updateOverlay();
 
-  stopStream = bridge.connectLogcatStream(serial, {
+  stopBridgeStream = bridge.connectLogcatStream(serial, {
     onOpen: () => {
       setStatus(`Live: ${serial}`, 'live');
       updateOverlay();
@@ -247,7 +405,7 @@ function startLiveStream(): void {
     },
     onError: (msg) => {
       setStatus(msg, 'error');
-      if (!isStreaming) return;
+      if (!isBridgeStreaming) return;
       stopLiveStream();
       void refreshDevices();
     },
@@ -262,11 +420,11 @@ async function refreshDevices(): Promise<void> {
   try {
     await bridge.checkHealth();
     bridgeOnline = true;
-    devices = await bridge.listDevices();
+    bridgeDevices = await bridge.listDevices();
     const previous = el.deviceSelect.value;
     el.deviceSelect.replaceChildren();
 
-    if (devices.length === 0) {
+    if (bridgeDevices.length === 0) {
       const opt = document.createElement('option');
       opt.value = '';
       opt.textContent = 'No ADB devices';
@@ -275,28 +433,33 @@ async function refreshDevices(): Promise<void> {
       el.clearDeviceBtn.disabled = true;
       setStatus('Bridge ready (0 devices)', 'idle');
     } else {
-      for (const dev of devices) {
+      for (const dev of bridgeDevices) {
         const opt = document.createElement('option');
         opt.value = dev.serial;
-        const label = dev.model ? `${dev.serial} (${dev.model}) [${dev.state}]` : `${dev.serial} [${dev.state}]`;
+        const label = dev.model
+          ? `${dev.serial} (${dev.model}) [${dev.state}]`
+          : `${dev.serial} [${dev.state}]`;
         opt.textContent = label;
         opt.disabled = dev.state !== 'device';
         el.deviceSelect.appendChild(opt);
       }
-      if (previous && devices.some((d) => d.serial === previous && d.state === 'device')) {
+      if (previous && bridgeDevices.some((d) => d.serial === previous && d.state === 'device')) {
         el.deviceSelect.value = previous;
       } else {
-        const firstReady = devices.find((d) => d.state === 'device');
+        const firstReady = bridgeDevices.find((d) => d.state === 'device');
         if (firstReady) el.deviceSelect.value = firstReady.serial;
       }
-      const hasReady = devices.some((d) => d.state === 'device');
+      const hasReady = bridgeDevices.some((d) => d.state === 'device');
       el.streamToggleBtn.disabled = !hasReady;
       el.clearDeviceBtn.disabled = !hasReady;
-      setStatus(`Bridge ready (${devices.length} device${devices.length > 1 ? 's' : ''})`, 'idle');
+      setStatus(
+        `Bridge ready (${bridgeDevices.length} device${bridgeDevices.length > 1 ? 's' : ''})`,
+        'idle'
+      );
     }
   } catch {
     bridgeOnline = false;
-    devices = [];
+    bridgeDevices = [];
     el.deviceSelect.replaceChildren();
     const opt = document.createElement('option');
     opt.value = '';
@@ -312,20 +475,30 @@ async function refreshDevices(): Promise<void> {
 function setMode(nextMode: SourceMode): void {
   if (mode === nextMode) return;
   mode = nextMode;
-  const isLive = mode === 'live';
 
-  el.modeLiveBtn.classList.toggle('active', isLive);
-  el.modeLiveBtn.setAttribute('aria-selected', String(isLive));
-  el.modeFileBtn.classList.toggle('active', !isLive);
-  el.modeFileBtn.setAttribute('aria-selected', String(!isLive));
+  el.modeUsbBtn.classList.toggle('active', mode === 'usb');
+  el.modeUsbBtn.setAttribute('aria-selected', String(mode === 'usb'));
+  el.modeLiveBtn.classList.toggle('active', mode === 'live');
+  el.modeLiveBtn.setAttribute('aria-selected', String(mode === 'live'));
+  el.modeFileBtn.classList.toggle('active', mode === 'file');
+  el.modeFileBtn.setAttribute('aria-selected', String(mode === 'file'));
 
-  el.liveControls.classList.toggle('hidden', !isLive);
-  el.fileControls.classList.toggle('hidden', isLive);
+  el.usbControls.classList.toggle('hidden', mode !== 'usb');
+  el.liveControls.classList.toggle('hidden', mode !== 'live');
+  el.fileControls.classList.toggle('hidden', mode !== 'file');
 
-  if (!isLive && isStreaming) {
+  if (mode !== 'live' && isBridgeStreaming) {
     stopLiveStream();
   }
-  if (isLive) {
+  if (mode !== 'usb' && isUsbStreaming) {
+    void stopUsbLiveStream();
+  }
+
+  usbErrorMessage = null;
+
+  if (mode === 'usb') {
+    void refreshUsbDevices();
+  } else if (mode === 'live') {
     void refreshDevices();
   } else {
     setStatus('File mode', 'idle');
@@ -373,15 +546,64 @@ function exportFilteredLogs(): void {
   URL.revokeObjectURL(url);
 }
 
-// Event bindings
+// Mode tab bindings
+el.modeUsbBtn.addEventListener('click', () => setMode('usb'));
 el.modeLiveBtn.addEventListener('click', () => setMode('live'));
 el.modeFileBtn.addEventListener('click', () => setMode('file'));
+el.switchBridgeBtn.addEventListener('click', () => setMode('live'));
 
+// USB Direct bindings
+el.usbConnectBtn.addEventListener('click', async () => {
+  usbErrorMessage = null;
+  try {
+    const dev = await webUsb.requestDevice();
+    if (!dev) return;
+    await refreshUsbDevices(dev.serial);
+    await startUsbLiveStream();
+  } catch (err) {
+    const msg = formatWebUsbError(err);
+    if (msg) {
+      usbErrorMessage = msg;
+      setStatus('USB error', 'error');
+      updateOverlay();
+    }
+  }
+});
+
+el.usbStreamToggleBtn.addEventListener('click', () => {
+  if (isUsbStreaming) {
+    void stopUsbLiveStream();
+  } else {
+    void startUsbLiveStream();
+  }
+});
+
+el.usbClearDeviceBtn.addEventListener('click', async () => {
+  const serial = el.usbDeviceSelect.value;
+  const device = usbDevices.find((d) => d.serial === serial);
+  if (!device) return;
+  try {
+    await webUsb.clearLogcat(device);
+    allEntries = [];
+    filteredEntries = [];
+    closeInspector();
+    applyFilters();
+  } catch (err) {
+    const msg = formatWebUsbError(err);
+    if (msg) {
+      usbErrorMessage = msg;
+      setStatus('USB error', 'error');
+      updateOverlay();
+    }
+  }
+});
+
+// Local Bridge bindings
 el.refreshDevicesBtn.addEventListener('click', () => void refreshDevices());
 el.retryBridgeBtn.addEventListener('click', () => void refreshDevices());
 
 el.streamToggleBtn.addEventListener('click', () => {
-  if (isStreaming) stopLiveStream();
+  if (isBridgeStreaming) stopLiveStream();
   else startLiveStream();
 });
 
@@ -399,6 +621,7 @@ el.clearDeviceBtn.addEventListener('click', async () => {
   }
 });
 
+// Shared controls
 el.clearViewBtn.addEventListener('click', () => {
   allEntries = [];
   filteredEntries = [];
@@ -545,5 +768,5 @@ el.logContainer.addEventListener('drop', (event) => {
   }
 });
 
-// Initial load
-void refreshDevices();
+// Initial load: zero-setup USB Direct mode
+void refreshUsbDevices();

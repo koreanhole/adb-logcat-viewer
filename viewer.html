@@ -11,13 +11,22 @@
       <header class="toolbar" aria-label="Logcat controls">
         <div class="toolbar-group" role="tablist" aria-label="Source mode">
           <button
-            id="mode-live-btn"
+            id="mode-usb-btn"
             class="tab-btn active"
             type="button"
             role="tab"
             aria-selected="true"
           >
-            Live ADB
+            USB Direct
+          </button>
+          <button
+            id="mode-live-btn"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+          >
+            Local Bridge
           </button>
           <button
             id="mode-file-btn"
@@ -30,7 +39,29 @@
           </button>
         </div>
 
-        <div id="live-controls" class="toolbar-group">
+        <div id="usb-controls" class="toolbar-group">
+          <button id="usb-connect-btn" class="btn btn-primary" type="button">
+            Connect USB
+          </button>
+          <label class="sr-only" for="usb-device-select">USB Android Device</label>
+          <select id="usb-device-select" class="control-select" aria-label="USB Android Device">
+            <option value="">No USB device paired</option>
+          </select>
+          <button id="usb-stream-toggle-btn" class="btn" type="button" disabled>
+            Start
+          </button>
+          <button
+            id="usb-clear-device-btn"
+            class="btn"
+            type="button"
+            disabled
+            title="Clear device logcat buffer (logcat -c)"
+          >
+            Clear Device
+          </button>
+        </div>
+
+        <div id="live-controls" class="toolbar-group hidden">
           <label class="sr-only" for="device-select">ADB Device</label>
           <select id="device-select" class="control-select" aria-label="ADB Device">
             <option value="">No devices</option>
@@ -167,14 +198,17 @@
 
         <div id="state-overlay" class="state-overlay" aria-live="polite">
           <div id="state-card" class="state-card">
-            <h2 id="state-title" class="state-title">Connect to an ADB device</h2>
+            <h2 id="state-title" class="state-title">Connect an Android device via USB</h2>
             <p id="state-body" class="state-body">
-              Select a device from the toolbar and click Start, or switch to Log File to open a saved log.
+              Click Connect USB to stream live logcat directly in Chrome. No local server required. For Android Emulators, switch to Local Bridge.
             </p>
             <div id="state-actions" class="state-actions hidden">
               <code id="bridge-cmd" class="code-cmd">npm run bridge</code>
               <button id="copy-cmd-btn" class="btn" type="button">Copy Command</button>
               <button id="retry-bridge-btn" class="btn btn-primary" type="button">Retry Connection</button>
+            </div>
+            <div id="usb-error-actions" class="state-actions hidden">
+              <button id="switch-bridge-btn" class="btn btn-primary" type="button">Switch to Local Bridge</button>
             </div>
           </div>
         </div>

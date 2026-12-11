@@ -1,9 +1,10 @@
 # ADB Logcat Viewer
 
-Manifest V3 Chrome Extension and zero-dependency local ADB bridge for viewing real-time `adb logcat` streams and saved `.log`/`.txt` files.
+Manifest V3 Chrome Extension for viewing real-time `adb logcat` streams directly over **WebUSB** (no local server required) as well as Android Emulators via an optional local ADB bridge and saved `.log`/`.txt` files.
 
 ## Features
-- **Live ADB Streaming**: Connects to connected Android devices and emulators via the local ADB bridge (`http://127.0.0.1:27183`).
+- **USB Direct (Zero Setup)**: Install the extension, click **Connect USB**, and stream live `logcat` directly from USB-connected Android devices via Chrome WebUSB (`navigator.usb`).
+- **Local Bridge (Optional, for Emulators / Wi-Fi ADB)**: Connects to Android Emulators or TCP devices via `npm run bridge` (`http://127.0.0.1:27183`).
 - **Saved Log File Viewer**: Open `.log`/`.txt` files via file picker or drag-and-drop.
 - **Level, Tag, and Message Filtering**:
   - Toggle log levels `V`, `D`, `I`, `W`, `E`, `F`.
@@ -12,22 +13,20 @@ Manifest V3 Chrome Extension and zero-dependency local ADB bridge for viewing re
 
 ## Quick Start
 
-### 1. Build the Extension
-```bash
-npm install
-npm test
-npm run build
-```
+### 1. Install into Chrome
+1. Download and extract the latest `adb-logcat-viewer-chrome-extension-*.zip` from [GitHub Releases](https://github.com/koreanhole/adb-logcat-viewer/releases) (or build locally with `npm install && npm run build`).
+2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** -> select the extracted folder (or `dist/`).
 
-### 2. Load into Chrome
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select the `dist/` directory (or download and extract the `.zip` from GitHub Releases).
+### 2. Stream Real-Time Logcat (USB Physical Device)
+1. Click the **ADB Logcat Viewer** extension icon in Chrome.
+2. In the default **USB Direct** tab, click **Connect USB**, select your Android device, and accept the USB debugging prompt on your phone.
+   *(If a local `adb` server on your computer is already holding the USB interface, run `adb kill-server` once.)*
 
-### 3. Start the Local ADB Bridge (for Live ADB)
+### 3. Stream Android Emulator (Optional Local Bridge)
+For Android Emulators (such as `emulator-5554`), switch to the **Local Bridge** tab and run:
 ```bash
 npm run bridge
 ```
-Then click the **ADB Logcat Viewer** extension icon in Chrome, select your device, and click **Start**.
 
 ## Spec-Driven Development (SDD)
 All new features and bug fixes follow GitHub Spec Kit SDD (`/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> `/speckit-implement` -> `/speckit-converge`). See `.specify/memory/constitution.md` and `AGENTS.md`.
