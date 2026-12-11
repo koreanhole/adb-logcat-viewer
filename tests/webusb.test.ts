@@ -31,4 +31,12 @@ describe('formatWebUsbError', () => {
   it('returns empty string when user cancels device picker', () => {
     expect(formatWebUsbError(new Error('NotFoundError: No device selected.'))).toBe('');
   });
+
+  it('preserves underlying detail on SecurityError', () => {
+    const err = new Error('Access denied.');
+    err.name = 'SecurityError';
+    const msg = formatWebUsbError(err);
+    expect(msg).toContain('USB access was denied');
+    expect(msg).toContain('SecurityError: Access denied.');
+  });
 });

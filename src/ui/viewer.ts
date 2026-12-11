@@ -718,7 +718,17 @@ el.usbConnectBtn.addEventListener('click', async () => {
   try {
     const dev = await webUsb.requestDevice();
     if (!dev) return;
-    await refreshDevices(`usb:${dev.serial}`);
+    const usbId = `usb:${dev.serial}`;
+    const entry: UnifiedDevice = {
+      id: usbId,
+      kind: 'usb',
+      serial: dev.serial,
+      label: `${dev.name} [USB]`,
+      ready: true,
+      usb: dev
+    };
+    devices = [...devices.filter((d) => d.id !== usbId), entry];
+    renderDevices(usbId);
     await startLogcat();
   } catch (err) {
     const msg = formatWebUsbError(err);

@@ -88,7 +88,10 @@ export class ScrcpyMirrorSession {
       throw new Error('WebCodecs is not supported in this browser.');
     }
 
-    const serverUrl = new URL('./assets/scrcpy-server.bin', location.href);
+    const serverUrl =
+      typeof chrome !== 'undefined' && chrome.runtime?.getURL
+        ? chrome.runtime.getURL('assets/scrcpy-server.bin')
+        : new URL('./assets/scrcpy-server.bin', location.href).href;
     const res = await fetch(serverUrl);
     if (!res.ok) {
       throw new Error(`Failed to load scrcpy-server.bin (${res.status})`);

@@ -1,8 +1,4 @@
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import net from 'node:net';
-import { homedir } from 'node:os';
-import { resolve } from 'node:path';
 
 const ADB_HOST = '127.0.0.1';
 const ADB_PORT = Number(process.env.ADB_PORT || 5037);
@@ -11,29 +7,6 @@ const CHUNK_SIZE = 48 * 1024;
 const sockets = new Map();
 let inputBuffer = Buffer.alloc(0);
 
-function resolveAdbPath() {
-  if (process.env.ADB_PATH && existsSync(process.env.ADB_PATH)) {
-    return process.env.ADB_PATH;
-  }
-  const macSdkAdb = resolve(homedir(), 'Library/Android/sdk/platform-tools/adb');
-  if (existsSync(macSdkAdb)) {
-    return macSdkAdb;
-  }
-  return 'adb';
-}
-
-function ensureAdbServer() {
-  return new Promise((resolvePromise, rejectPromise) => {
-    execFile(resolveAdbPath(), ['start-server'], { timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) {
-        rejectPromise(new Error(stderr?.trim() || err.message));
-        return;
-      }
-      resolvePromise();
-    });
-  });
-}
-
 function sendMessage(msg) {
   const json = Buffer.from(JSON.stringify(msg), 'utf8');
   const header = Buffer.alloc(4);
@@ -41,7 +14,7 @@ function sendMessage(msg) {
   process.stdout.write(Buffer.concat([header, json]));
 }
 
-function openTcpSocket(id) {
+function openTcpSocket() {
   return new Promise((resolvePromise, rejectPromise) => {
     const socket = net.createConnection({ host: ADB_HOST, port: ADB_PORT });
     let settled = false;
@@ -63,28 +36,14 @@ function openTcpSocket(id) {
 async function handleConnect(id) {
   let socket;
   try {
-    socket = await openTcpSocket(id);
+    socket = await openTcpSocket();
   } catch (err) {
-    if (err && err.code === 'ECONNREFUSED') {
-      try {
-        await ensureAdbServer();
-        socket = await openTcpSocket(id);
-      } catch (retryErr) {
-        sendMessage({
-          type: 'error',
-          id,
-          message: retryErr instanceof Error ? retryErr.message : String(retryErr)
-        });
-        return;
-      }
-    } else {
-      sendMessage({
-        type: 'error',
-        id,
-        message: err instanceof Error ? err.message : String(err)
-      });
-      return;
-    }
+    sendMessage({
+      type: 'error',
+      id,
+      message: err instanceof Error ? err.message : String(err)
+    });
+    return;
   }
 
   sockets.set(id, socket);

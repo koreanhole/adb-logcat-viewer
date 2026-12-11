@@ -60,7 +60,8 @@ export function formatWebUsbError(err: unknown): string {
     return 'USB debugging authorization was rejected or timed out. Accept the RSA prompt on your Android device.';
   }
   if (lower.includes('access denied') || lower.includes('securityerror')) {
-    return 'USB access was denied by the browser or OS.';
+    const detail = err instanceof Error && err.name ? `${err.name}: ${msg}` : msg;
+    return `USB access was denied by the browser or OS (${detail}).`;
   }
   return msg;
 }
@@ -114,13 +115,38 @@ export class WebUsbAdbClient {
     if (!pending) {
       pending = (async () => {
         onAuthPrompt?.();
+        if (device.raw.raw.opened) {
+          await device.raw.raw.close().catch(() => {});
+        }
         const connection = await device.raw.connect();
-        const transport = await AdbDaemonTransport.authenticate({
-          serial: device.serial,
-          connection,
-          credentialStore: this.credentialStore
-        });
-        return new Adb(transport);
+        let transport: AdbDaemonTransport;
+        try {
+          transport = await AdbDaemonTransport.authenticate({
+            serial: device.serial,
+            connection,
+            credentialStore: this.credentialStore
+          });
+        } catch (err) {
+          await connection.writable.close().catch(() => {});
+          await device.raw.raw.close().catch(() => {});
+          throw err;
+        }
+        const adb = new Adb(transport);
+        void transport.disconnected.then(
+          () => {
+            const current = this.connections.get(device.serial);
+            if (current?.adb === adb) {
+              this.connections.delete(device.serial);
+            }
+          },
+          () => {
+            const current = this.connections.get(device.serial);
+            if (current?.adb === adb) {
+              this.connections.delete(device.serial);
+            }
+          }
+        );
+        return adb;
       })();
       this.pendingConnects.set(device.serial, pending);
     }
@@ -179,7 +205,13 @@ export class WebUsbAdbClient {
     };
 
     const adb = await this.acquireAdb(device, handlers.onAuthPrompt);
-    const proc = await adb.subprocess.noneProtocol.spawn(['logcat', '-v', 'threadtime']);
+    let proc;
+    try {
+      proc = await adb.subprocess.noneProtocol.spawn(['logcat', '-v', 'threadtime']);
+    } catch (err) {
+      await this.releaseAdb(device.serial);
+      throw err;
+    }
     handlers.onOpen?.();
 
     const decoder = new TextDecoder();
