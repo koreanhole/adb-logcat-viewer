@@ -4,6 +4,11 @@ import {
   AdbDaemonWebUsbDevice,
   AdbDaemonWebUsbDeviceManager
 } from '@yume-chan/adb-daemon-webusb';
+import {
+  runAdbShellCommand,
+  type RunningShellCommand,
+  type ShellCommandHandlers
+} from './adb-shell';
 
 export interface WebUsbDeviceInfo {
   serial: string;
@@ -285,6 +290,36 @@ export class WebUsbAdbClient {
       await adb.subprocess.noneProtocol.spawnWaitText(['logcat', '-c']);
     } finally {
       await this.releaseAdb(device.serial);
+    }
+  }
+
+  async runShellCommand(
+    device: WebUsbDeviceInfo,
+    command: string,
+    handlers: ShellCommandHandlers,
+    onAuthPrompt?: () => void
+  ): Promise<RunningShellCommand> {
+    const adb = await this.acquireAdb(device, onAuthPrompt);
+    let released = false;
+    const releaseOnce = async () => {
+      if (released) return;
+      released = true;
+      await this.releaseAdb(device.serial);
+    };
+
+    try {
+      const running = await runAdbShellCommand(adb, command, handlers);
+      const done = running.done.finally(() => releaseOnce());
+      return {
+        done,
+        kill: async () => {
+          await running.kill();
+          await releaseOnce();
+        }
+      };
+    } catch (err) {
+      await releaseOnce();
+      throw err;
     }
   }
 }

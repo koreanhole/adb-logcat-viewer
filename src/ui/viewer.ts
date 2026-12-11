@@ -21,6 +21,8 @@ import {
   formatWebUsbError,
   type WebUsbDeviceInfo
 } from '../core/webusb-client';
+import { AddonPanelHost, type AddonDeviceContext } from './addon-registry';
+import { AdbShellPanel } from './adb-shell-panel';
 import { VirtualLogList } from './virtual-list';
 
 const MAX_LIVE_ENTRIES = 100_000;
@@ -47,6 +49,7 @@ let filteredEntries: LogEntry[] = [];
 let nextId = 1;
 let stopLogcatStream: (() => Promise<void>) | null = null;
 let isLogcatStreaming = false;
+let logcatSessionToken = 0;
 let mirrorSession: ScrcpyMirrorSession | null = null;
 let mirrorCloser: (() => Promise<void>) | null = null;
 let isMirroring = false;
@@ -72,13 +75,12 @@ const el = {
   usbDeviceSelect: document.getElementById('usb-device-select') as HTMLSelectElement,
   usbStreamToggleBtn: document.getElementById('usb-stream-toggle-btn') as HTMLButtonElement,
   usbMirrorToggleBtn: document.getElementById('usb-mirror-toggle-btn') as HTMLButtonElement,
-  usbClearDeviceBtn: document.getElementById('usb-clear-device-btn') as HTMLButtonElement,
   fileControls: document.getElementById('file-controls') as HTMLDivElement,
   fileInput: document.getElementById('file-input') as HTMLInputElement,
   openFileBtn: document.getElementById('open-file-btn') as HTMLButtonElement,
   fileNameLabel: document.getElementById('file-name-label') as HTMLSpanElement,
-  clearViewBtn: document.getElementById('clear-view-btn') as HTMLButtonElement,
   exportBtn: document.getElementById('export-btn') as HTMLButtonElement,
+  clearLogcatBtn: document.getElementById('clear-logcat-btn') as HTMLButtonElement,
   wrapToggleBtn: document.getElementById('wrap-toggle-btn') as HTMLButtonElement,
   autoScrollToggleBtn: document.getElementById('autoscroll-toggle-btn') as HTMLButtonElement,
   statusPill: document.getElementById('status-pill') as HTMLSpanElement,
@@ -88,6 +90,9 @@ const el = {
   mirrorStage: document.getElementById('mirror-stage') as HTMLDivElement,
   mirrorEmpty: document.getElementById('mirror-empty') as HTMLDivElement,
   mirrorRes: document.getElementById('mirror-res') as HTMLSpanElement,
+  addonTablist: document.getElementById('addon-tablist') as HTMLDivElement,
+  addonActions: document.getElementById('addon-actions') as HTMLDivElement,
+  addonBody: document.getElementById('addon-body') as HTMLDivElement,
   paneResizer: document.getElementById('pane-resizer') as HTMLDivElement,
   navBackBtn: document.getElementById('nav-back-btn') as HTMLButtonElement,
   navHomeBtn: document.getElementById('nav-home-btn') as HTMLButtonElement,
@@ -257,6 +262,44 @@ function getSelectedDevice(): UnifiedDevice | undefined {
   return devices.find((d) => d.id === id);
 }
 
+const addonHost = new AddonPanelHost({
+  tablistEl: el.addonTablist,
+  actionsEl: el.addonActions,
+  bodyEl: el.addonBody
+});
+
+const adbShellPanel = new AdbShellPanel(async (command, handlers) => {
+  const device = getSelectedDevice();
+  if (!device || !device.ready) {
+    throw new Error('No ready Android device selected.');
+  }
+  if (device.kind === 'adb') {
+    return nativeAdb.runShellCommand(device.serial, command, handlers);
+  }
+  if (device.usb) {
+    return webUsb.runShellCommand(device.usb, command, handlers, () => {
+      setStatus('Check USB prompt on device...', 'idle');
+    });
+  }
+  throw new Error('No compatible device transport.');
+});
+
+addonHost.register(adbShellPanel);
+
+function syncAddonDevice(): void {
+  const selected = getSelectedDevice();
+  const ctx: AddonDeviceContext | null = selected
+    ? {
+        id: selected.id,
+        kind: selected.kind,
+        serial: selected.serial,
+        label: selected.label,
+        ready: selected.ready
+      }
+    : null;
+  addonHost.setDevice(ctx);
+}
+
 function renderDevices(preferredId?: string): void {
   const previousId = preferredId ?? el.usbDeviceSelect.value;
   el.usbDeviceSelect.replaceChildren();
@@ -268,7 +311,7 @@ function renderDevices(preferredId?: string): void {
     el.usbDeviceSelect.appendChild(opt);
     el.usbStreamToggleBtn.disabled = true;
     el.usbMirrorToggleBtn.disabled = true;
-    el.usbClearDeviceBtn.disabled = true;
+    syncAddonDevice();
     return;
   }
 
@@ -292,7 +335,7 @@ function renderDevices(preferredId?: string): void {
   const hasReady = devices.some((d) => d.ready);
   el.usbStreamToggleBtn.disabled = !hasReady;
   el.usbMirrorToggleBtn.disabled = !hasReady;
-  el.usbClearDeviceBtn.disabled = !hasReady;
+  syncAddonDevice();
 }
 
 async function refreshDevices(preferredId?: string): Promise<void> {
@@ -350,7 +393,8 @@ async function refreshDevices(preferredId?: string): Promise<void> {
   updateOverlay();
 }
 
-async function stopLogcat(): Promise<void> {
+async function stopLogcat(silent = false): Promise<void> {
+  logcatSessionToken += 1;
   if (stopLogcatStream) {
     const fn = stopLogcatStream;
     stopLogcatStream = null;
@@ -359,7 +403,7 @@ async function stopLogcat(): Promise<void> {
   isLogcatStreaming = false;
   el.usbStreamToggleBtn.textContent = 'Start Logcat';
   el.usbStreamToggleBtn.classList.add('btn-primary');
-  if (!deviceErrorMessage && !isMirroring) {
+  if (!silent && !deviceErrorMessage && !isMirroring) {
     setStatus('Stopped', 'idle');
   }
   updateOverlay();
@@ -372,7 +416,8 @@ async function startLogcat(): Promise<void> {
     return;
   }
 
-  await stopLogcat();
+  await stopLogcat(true);
+  const sessionToken = ++logcatSessionToken;
   deviceErrorMessage = null;
   isLogcatStreaming = true;
   el.usbStreamToggleBtn.textContent = 'Stop Logcat';
@@ -382,21 +427,26 @@ async function startLogcat(): Promise<void> {
 
   const handlers = {
     onAuthPrompt: () => {
+      if (sessionToken !== logcatSessionToken) return;
       setStatus('Check USB prompt on device...', 'idle');
     },
     onOpen: () => {
+      if (sessionToken !== logcatSessionToken) return;
       setStatus(`Live: ${device.serial}`, 'live');
       updateOverlay();
     },
     onLines: (lines: string[]) => {
+      if (sessionToken !== logcatSessionToken) return;
       appendLines(lines);
     },
     onError: (msg: string) => {
+      if (sessionToken !== logcatSessionToken) return;
       deviceErrorMessage = msg;
       setStatus('Logcat error', 'error');
       void stopLogcat();
     },
     onExit: () => {
+      if (sessionToken !== logcatSessionToken) return;
       if (isLogcatStreaming) {
         void stopLogcat();
       }
@@ -404,12 +454,19 @@ async function startLogcat(): Promise<void> {
   };
 
   try {
-    if (device.kind === 'adb') {
-      stopLogcatStream = await nativeAdb.startLogcat(device.serial, handlers);
-    } else if (device.usb) {
-      stopLogcatStream = await webUsb.startLogcat(device.usb, handlers);
+    const closer =
+      device.kind === 'adb'
+        ? await nativeAdb.startLogcat(device.serial, handlers)
+        : device.usb
+          ? await webUsb.startLogcat(device.usb, handlers)
+          : null;
+    if (sessionToken !== logcatSessionToken) {
+      await closer?.();
+      return;
     }
+    stopLogcatStream = closer;
   } catch (err) {
+    if (sessionToken !== logcatSessionToken) return;
     const msg = device.kind === 'usb'
       ? formatWebUsbError(err)
       : err instanceof Error
@@ -425,6 +482,57 @@ async function startLogcat(): Promise<void> {
   }
 }
 
+async function clearLogcat(): Promise<void> {
+  logcatSessionToken += 1;
+  allEntries = [];
+  filteredEntries = [];
+  closeInspector();
+  applyFilters();
+
+  if (mode !== 'usb') {
+    return;
+  }
+
+  const device = getSelectedDevice();
+  if (!device || !device.ready) {
+    return;
+  }
+
+  const wasStreaming = isLogcatStreaming;
+  el.clearLogcatBtn.disabled = true;
+  try {
+    if (wasStreaming) {
+      await stopLogcat(true);
+    }
+    if (device.kind === 'adb') {
+      await nativeAdb.clearLogcat(device.serial);
+    } else if (device.usb) {
+      await webUsb.clearLogcat(device.usb);
+    }
+    allEntries = [];
+    filteredEntries = [];
+    applyFilters();
+    if (wasStreaming) {
+      await startLogcat();
+    } else if (!isMirroring) {
+      setStatus('Logcat cleared', 'idle');
+    }
+  } catch (err) {
+    const msg = device.kind === 'usb'
+      ? formatWebUsbError(err)
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    if (msg) {
+      deviceErrorMessage = msg;
+      setStatus('Clear error', 'error');
+      updateOverlay();
+    }
+  } finally {
+    el.clearLogcatBtn.disabled = false;
+  }
+}
+
 async function stopMirror(): Promise<void> {
   const session = mirrorSession;
   const closer = mirrorCloser;
@@ -436,6 +544,7 @@ async function stopMirror(): Promise<void> {
   setNavButtonsEnabled(false);
   el.mirrorRes.textContent = 'Idle';
   el.mirrorRes.removeAttribute('data-frames');
+  el.mirrorStage.style.removeProperty('--mirror-aspect');
   el.mirrorEmpty.classList.remove('hidden');
 
   if (session) {
@@ -548,6 +657,7 @@ async function startMirror(): Promise<void> {
     const canvas = await session.start(adb, {
       stageEl: el.mirrorStage,
       onVideoSize: (w, h) => {
+        el.mirrorStage.style.setProperty('--mirror-aspect', `${w} / ${h}`);
         el.mirrorRes.textContent = `${w} x ${h}`;
         el.mirrorRes.dataset.frames = String(session.framesRendered);
       },
@@ -712,6 +822,7 @@ el.modeFileBtn.addEventListener('click', () => setMode('file'));
 
 // Device bindings
 el.refreshDevicesBtn.addEventListener('click', () => void refreshDevices());
+el.usbDeviceSelect.addEventListener('change', () => syncAddonDevice());
 
 el.usbConnectBtn.addEventListener('click', async () => {
   deviceErrorMessage = null;
@@ -756,33 +867,6 @@ el.usbMirrorToggleBtn.addEventListener('click', () => {
   }
 });
 
-el.usbClearDeviceBtn.addEventListener('click', async () => {
-  const device = getSelectedDevice();
-  if (!device || !device.ready) return;
-  try {
-    if (device.kind === 'adb') {
-      await nativeAdb.clearLogcat(device.serial);
-    } else if (device.usb) {
-      await webUsb.clearLogcat(device.usb);
-    }
-    allEntries = [];
-    filteredEntries = [];
-    closeInspector();
-    applyFilters();
-  } catch (err) {
-    const msg = device.kind === 'usb'
-      ? formatWebUsbError(err)
-      : err instanceof Error
-        ? err.message
-        : String(err);
-    if (msg) {
-      deviceErrorMessage = msg;
-      setStatus('Clear error', 'error');
-      updateOverlay();
-    }
-  }
-});
-
 // Hardware navigation buttons
 el.navBackBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.AndroidBack));
 el.navHomeBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.AndroidHome));
@@ -792,12 +876,7 @@ el.navVolUpBtn.addEventListener('click', () => void mirrorSession?.sendKey(Andro
 el.navVolDownBtn.addEventListener('click', () => void mirrorSession?.sendKey(AndroidKeyCode.VolumeDown));
 
 // Shared controls
-el.clearViewBtn.addEventListener('click', () => {
-  allEntries = [];
-  filteredEntries = [];
-  closeInspector();
-  applyFilters();
-});
+el.clearLogcatBtn.addEventListener('click', () => void clearLogcat());
 
 el.exportBtn.addEventListener('click', exportFilteredLogs);
 

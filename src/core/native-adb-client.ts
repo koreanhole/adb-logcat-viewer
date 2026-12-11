@@ -8,6 +8,11 @@ import {
   ReadableStream
 } from '@yume-chan/stream-extra';
 import { LineSplitter, type WebUsbStreamHandlers } from './webusb-client';
+import {
+  runAdbShellCommand,
+  type RunningShellCommand,
+  type ShellCommandHandlers
+} from './adb-shell';
 
 export const NATIVE_HOST_NAME = 'com.adblogcat.host';
 
@@ -333,6 +338,35 @@ export class NativeAdbClient {
       await adb.subprocess.noneProtocol.spawnWaitText(['logcat', '-c']);
     } finally {
       await adb.close();
+    }
+  }
+
+  async runShellCommand(
+    serial: string,
+    command: string,
+    handlers: ShellCommandHandlers
+  ): Promise<RunningShellCommand> {
+    const adb = await this.createAdb(serial);
+    let closed = false;
+    const closeOnce = async () => {
+      if (closed) return;
+      closed = true;
+      await adb.close().catch(() => {});
+    };
+
+    try {
+      const running = await runAdbShellCommand(adb, command, handlers);
+      const done = running.done.finally(() => closeOnce());
+      return {
+        done,
+        kill: async () => {
+          await running.kill();
+          await closeOnce();
+        }
+      };
+    } catch (err) {
+      await closeOnce();
+      throw err;
     }
   }
 }
